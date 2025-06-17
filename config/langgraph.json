@@ -1,0 +1,10 @@
+{
+  "dependencies": ["."],
+  "graphs": {
+    "sales_assistant": {
+      "path": "src.sales_agent:graph",
+      "description": "销售助手Agent，能够处理产品咨询、价格查询、技术规格和订单处理"
+    }
+  },
+  "env": ".env"
+} 

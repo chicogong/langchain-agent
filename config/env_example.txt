@@ -1,0 +1,12 @@
+# 自定义LLM配置
+CUSTOM_LLM_TOKEN=xxx
+CUSTOM_LLM_BASE_URL=http://api.xxx.com/v1/chat/completions
+CUSTOM_LLM_MODEL=xxx
+
+# OpenAI API (可选)
+OPENAI_API_KEY=your_openai_api_key_here
+
+# LangSmith配置 (可选)
+LANGSMITH_API_KEY=your_langsmith_api_key_here
+LANGSMITH_TRACING=false
+LANGSMITH_PROJECT=sales-assistant 
