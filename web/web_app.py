@@ -9,6 +9,7 @@ import os
 import sys
 import time
 import logging
+import traceback  # 添加traceback用于详细错误信息
 from typing import Dict, Any, List
 from pathlib import Path
 
@@ -349,7 +350,7 @@ async def chat_stream_endpoint(request: ChatRequest):
             
             # 使用优化的LLM调用（非流式但快速）
             from src.custom_llm import create_custom_llm
-            llm = create_custom_llm(temperature=0.7, max_tokens=300)  # 减少token以加快速度
+            llm = create_custom_llm(temperature=0.7, max_tokens=200, timeout=15)  # 优化参数：减少token，增加超时
             
             # 构建prompt
             prompts = {
@@ -363,53 +364,55 @@ async def chat_stream_endpoint(request: ChatRequest):
             prompt_template = prompts.get(prompt_type, prompts["general_inquiry"])
             formatted_prompt = prompt_template.format(**context)
             
-            logger.info(f"DEBUG - 开始调用llm.invoke，prompt长度: {len(formatted_prompt)}")
+            logger.info(f"DEBUG - 开始真正的流式调用，prompt长度: {len(formatted_prompt)}")
             try:
-                # 使用非流式调用获得快速响应
-                llm_response = llm.invoke(formatted_prompt)
-                response_text = llm_response.content
-                
-                llm_duration = time.time() - llm_start
-                logger.info(f"🧠 LLM调用完成 - 耗时: {llm_duration:.3f}秒")
-                
-                # 快速流式输出（模拟）
-                words = response_text.split()
+                # 使用真正的流式调用
                 chunk_count = 0
                 first_chunk_time = None
                 first_chunk_sent = False
+                response_text = ""
                 
-                for i, word in enumerate(words):
+                # 调用自定义LLM的流式生成器
+                async for content_chunk in llm.astream(formatted_prompt):
                     chunk_count += 1
+                    response_text += content_chunk
                     
                     # 记录首个chunk耗时
                     if not first_chunk_sent:
                         first_chunk_time = time.time() - request_start
                         first_chunk_sent = True
-                        logger.info(f"📤 首个chunk发送 - 耗时: {first_chunk_time:.3f}秒, 内容: '{word}'")
+                        logger.info(f"🎉 真正的首个chunk到达! - 耗时: {first_chunk_time:.3f}秒, 内容: '{content_chunk}'")
                     
                     # 发送chunk数据
                     chunk_data = {
                         "type": "content",
                         "data": {
-                            "content": word + (" " if i < len(words) - 1 else ""),
-                            "is_complete": i == len(words) - 1,
+                            "content": content_chunk,
+                            "is_complete": False,  # 流式过程中都不是完成状态
                             "chunk_index": chunk_count,
-                            "total_length": len(' '.join(words[:i+1]))
+                            "total_length": len(response_text)
                         }
                     }
                     
                     chunk_json = json.dumps(chunk_data, ensure_ascii=False)
                     sse_chunk = f"data: {chunk_json}\n\n"
                     
-                    logger.info(f"📦 发送chunk #{chunk_count} - 内容: '{word}', 累计长度: {len(' '.join(words[:i+1]))}字符")
+                    logger.info(f"📦 发送真实chunk #{chunk_count} - 内容: '{content_chunk}', 累计长度: {len(response_text)}字符")
                     
                     yield sse_chunk
-                    
-                    # 快速输出延迟
-                    await asyncio.sleep(0.02)
+                
+                llm_duration = time.time() - llm_start
+                logger.info(f"🧠 真正的流式LLM调用完成 - 耗时: {llm_duration:.3f}秒")
                     
             except Exception as llm_error:
                 logger.error(f"❌ LLM调用失败: {llm_error}")
+                logger.error(f"📋 详细错误信息:")
+                logger.error(f"   - 异常类型: {type(llm_error).__name__}")
+                logger.error(f"   - 异常消息: {str(llm_error)}")
+                logger.error(f"   - Prompt长度: {len(formatted_prompt)}")
+                logger.error(f"   - 意图类型: {intent}")
+                logger.error(f"🔍 完整堆栈信息:")
+                logger.error(traceback.format_exc())
                 error_response = "抱歉，处理您的请求时出现了问题，请稍后重试。"
                 chunk_data = {
                     "type": "content",
@@ -454,6 +457,13 @@ async def chat_stream_endpoint(request: ChatRequest):
         except Exception as e:
             error_duration = time.time() - request_start
             logger.error(f"💥 流式请求异常 - 耗时: {error_duration:.3f}秒, 错误: {str(e)}")
+            logger.error(f"📋 详细错误信息:")
+            logger.error(f"   - 异常类型: {type(e).__name__}")
+            logger.error(f"   - 异常消息: {str(e)}")
+            logger.error(f"   - 请求消息: {request.message}")
+            logger.error(f"   - 会话ID: {request.conversation_id}")
+            logger.error(f"🔍 完整堆栈信息:")
+            logger.error(traceback.format_exc())
             
             error_data = {
                 "type": "error",
