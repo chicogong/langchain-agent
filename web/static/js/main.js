@@ -16,6 +16,80 @@ function updateFlowStep(step, active = false) {
     }
 }
 
+// 流程步骤映射
+const FLOW_STEPS = {
+    'initialized': { id: 'step-input', name: '1. 用户输入', desc: '接收用户问题' },
+    'needs_analyzed': { id: 'step-analyze', name: '2. 需求分析', desc: '提取关键信息' },
+    'intent_classified': { id: 'step-classify', name: '3. 意图分类', desc: '识别用户意图' },
+    'routed': { id: 'step-route', name: '4. 路由处理', desc: '选择处理路径' },
+    'data_queried': { id: 'step-database', name: '5. 数据库查询', desc: '获取相关信息' },
+    'response_generating': { id: 'step-generate', name: '6. 回复生成', desc: '生成个性化回复' },
+    'completed': { id: 'step-result', name: '7. 返回结果', desc: '完成处理' }
+};
+
+function addProcessFlow(debugInfo) {
+    if (!debugInfo) return '';
+    
+    const intent = debugInfo.intent || '未识别';
+    const step = debugInfo.step || '未知';
+    
+    // 统计完成的处理步骤
+    const completedSteps = [];
+    if (debugInfo.has_user_needs) completedSteps.push('🔍 需求分析');
+    if (debugInfo.has_products) completedSteps.push('🛍️ 产品推荐');
+    if (debugInfo.has_price_info) completedSteps.push('💰 价格信息');
+    if (debugInfo.has_tech_specs) completedSteps.push('🔧 技术规格');
+    if (debugInfo.has_order_info) completedSteps.push('📦 订单信息');
+    
+    return `
+        <div class="process-flow">
+            <div class="process-header">🔄 处理流程</div>
+            <div class="process-steps">
+                <div class="process-step">📝 步骤: ${step}</div>
+                <div class="process-step">🎯 意图: ${intent}</div>
+                ${completedSteps.length > 0 ? 
+                    `<div class="process-step">✅ 完成: ${completedSteps.join(', ')}</div>` : 
+                    '<div class="process-step">⏳ 处理中...</div>'
+                }
+            </div>
+        </div>
+    `;
+}
+
+function addTimingInfo(timingData) {
+    if (!timingData || Object.keys(timingData).length === 0) return '';
+    
+    // 只显示关键的性能指标，避免信息过多
+    const keyMetrics = [];
+    
+    if (timingData.llm_duration) {
+        keyMetrics.push(`🧠 LLM: ${timingData.llm_duration}s`);
+    }
+    
+    if (timingData.first_chunk_time) {
+        keyMetrics.push(`⚡ 首响应: ${timingData.first_chunk_time}s`);
+    }
+    
+    if (timingData.total_duration) {
+        keyMetrics.push(`🌐 总计: ${timingData.total_duration}s`);
+    } else if (timingData.total_request_time) {
+        keyMetrics.push(`🌐 总计: ${(timingData.total_request_time / 1000).toFixed(3)}s`);
+    }
+    
+    if (timingData.total_chunks) {
+        keyMetrics.push(`📦 ${timingData.total_chunks}个chunks`);
+    }
+    
+    return `
+        <div class="timing-info">
+            <div class="timing-header">⏱️ 性能统计</div>
+            <div class="timing-details">
+                <div class="process-step">${keyMetrics.join(' | ')}</div>
+            </div>
+        </div>
+    `;
+}
+
 function formatTime() {
     return new Date().toLocaleTimeString('zh-CN', { 
         hour: '2-digit', 
@@ -23,20 +97,19 @@ function formatTime() {
     });
 }
 
-function addMessage(content, isUser = false, debugInfo = null) {
-    const messagesContainer = document.getElementById('chatMessages');
+function addMessage(content, isUser = false, debugInfo = null, timingInfo = null) {
+    const messagesContainer = document.getElementById('messages');
     const messageDiv = document.createElement('div');
     messageDiv.className = `message ${isUser ? 'user' : 'assistant'}`;
     
-    let debugHtml = '';
-    if (debugInfo && Object.keys(debugInfo).length > 0) {
-        debugHtml = `<div class="debug-info">调试信息: ${JSON.stringify(debugInfo, null, 2)}</div>`;
-    }
+    let debugHtml = debugInfo ? addProcessFlow(debugInfo) : '';
+    let timingHtml = timingInfo ? addTimingInfo(timingInfo) : '';
     
     messageDiv.innerHTML = `
         <div class="message-content">
             ${content}
             ${debugHtml}
+            ${timingHtml}
             <div class="message-time">${formatTime()}</div>
         </div>
     `;
@@ -47,7 +120,7 @@ function addMessage(content, isUser = false, debugInfo = null) {
 }
 
 function createStreamingMessage() {
-    const messagesContainer = document.getElementById('chatMessages');
+    const messagesContainer = document.getElementById('messages');
     const messageDiv = document.createElement('div');
     messageDiv.className = 'message assistant';
     messageDiv.id = 'streamingMessage';
@@ -64,7 +137,7 @@ function createStreamingMessage() {
     return messageDiv;
 }
 
-function updateStreamingMessage(messageDiv, content, isComplete = false) {
+function updateStreamingMessage(messageDiv, content, isComplete = false, debugInfo = null, timingInfo = null) {
     const contentDiv = messageDiv.querySelector('.streaming-content');
     contentDiv.textContent = content;
     
@@ -72,16 +145,30 @@ function updateStreamingMessage(messageDiv, content, isComplete = false) {
         // 添加打字光标效果
         contentDiv.innerHTML = content + '<span class="typing-cursor">|</span>';
     } else {
-        // 移除光标，添加调试信息
+        // 移除光标，添加调试和性能信息
         contentDiv.innerHTML = content;
+        
+        if (debugInfo || timingInfo) {
+            const messageContentDiv = messageDiv.querySelector('.message-content');
+            
+            if (debugInfo) {
+                const processFlowHtml = addProcessFlow(debugInfo);
+                messageContentDiv.innerHTML += processFlowHtml;
+            }
+            
+            if (timingInfo) {
+                const timingHtml = addTimingInfo(timingInfo);
+                messageContentDiv.innerHTML += timingHtml;
+            }
+        }
     }
     
-    const messagesContainer = document.getElementById('chatMessages');
+    const messagesContainer = document.getElementById('messages');
     messagesContainer.scrollTop = messagesContainer.scrollHeight;
 }
 
 function showTypingIndicator() {
-    const messagesContainer = document.getElementById('chatMessages');
+    const messagesContainer = document.getElementById('messages');
     const typingDiv = document.createElement('div');
     typingDiv.className = 'message assistant';
     typingDiv.id = 'typingIndicator';
@@ -105,10 +192,41 @@ function hideTypingIndicator() {
     }
 }
 
-function removeStreamingMessage() {
-    const streamingMessage = document.getElementById('streamingMessage');
-    if (streamingMessage) {
-        streamingMessage.remove();
+// 更新流程面板中的步骤状态
+function updateFlowProgress(debugInfo) {
+    if (!debugInfo) return;
+    
+    // 根据调试信息更新流程状态
+    const steps = ['step-input', 'step-analyze', 'step-classify', 'step-route', 'step-database', 'step-generate', 'step-result'];
+    
+    // 重置所有步骤
+    steps.forEach(stepId => {
+        const stepEl = document.getElementById(stepId);
+        if (stepEl) stepEl.classList.remove('active');
+    });
+    
+    // 根据意图和状态激活相应步骤
+    updateFlowStep('step-input', true);
+    
+    if (debugInfo.intent && debugInfo.intent !== '未识别') {
+        setTimeout(() => updateFlowStep('step-analyze', true), 200);
+        setTimeout(() => updateFlowStep('step-classify', true), 400);
+        setTimeout(() => updateFlowStep('step-route', true), 600);
+        
+        if (debugInfo.has_products || debugInfo.has_price_info || debugInfo.has_tech_specs || debugInfo.has_order_info) {
+            setTimeout(() => updateFlowStep('step-database', true), 800);
+        }
+        
+        setTimeout(() => updateFlowStep('step-generate', true), 1000);
+        setTimeout(() => updateFlowStep('step-result', true), 1200);
+        
+        // 清除所有高亮
+        setTimeout(() => {
+            steps.forEach(stepId => {
+                const stepEl = document.getElementById(stepId);
+                if (stepEl) stepEl.classList.remove('active');
+            });
+        }, 2000);
     }
 }
 
@@ -118,13 +236,11 @@ async function sendMessageStream(messageText) {
     
     // 更新流程状态
     updateFlowStep('step-input', true);
-    setTimeout(() => updateFlowStep('step-analyze', true), 500);
     
     // 创建流式消息容器
     const streamingDiv = createStreamingMessage();
     
     try {
-        // 使用fetch处理SSE流
         const response = await fetch('/api/chat/stream', {
             method: 'POST',
             headers: {
@@ -146,6 +262,7 @@ async function sendMessageStream(messageText) {
         
         let fullContent = '';
         let debugInfo = null;
+        let timingInfo = null;
         let buffer = '';
         
         try {
@@ -158,24 +275,16 @@ async function sendMessageStream(messageText) {
                 
                 buffer += decoder.decode(value, { stream: true });
                 const lines = buffer.split('\n');
-                buffer = lines.pop(); // 保留最后一个可能不完整的行
+                buffer = lines.pop();
                 
                 for (const line of lines) {
                     if (line.trim() === '') continue;
                     
                     if (line.startsWith('data: ')) {
-                        const dataStr = line.slice(6); // 移除 "data: "
+                        const dataStr = line.slice(6);
                         
                         if (dataStr === '[DONE]') {
-                            // 完成流式输出，添加调试信息
-                            if (debugInfo) {
-                                const contentDiv = streamingDiv.querySelector('.message-content');
-                                const debugHtml = `<div class="debug-info">调试信息: ${JSON.stringify(debugInfo, null, 2)}</div>`;
-                                contentDiv.innerHTML += debugHtml;
-                            }
-                            
-                            // 清除流程高亮
-                            setTimeout(() => updateFlowStep(null, false), 1000);
+                            // 流式输出完成，不在这里添加调试信息，避免重复
                             return;
                         }
                         
@@ -183,29 +292,23 @@ async function sendMessageStream(messageText) {
                             const data = JSON.parse(dataStr);
                             
                             if (data.type === 'debug') {
-                                // 处理调试信息
                                 debugInfo = data.data.debug_info;
-                                
-                                // 更新流程状态
-                                setTimeout(() => updateFlowStep('step-classify', true), 500);
-                                setTimeout(() => updateFlowStep('step-route', true), 1000);
-                                setTimeout(() => updateFlowStep('step-database', true), 1500);
-                                setTimeout(() => updateFlowStep('step-generate', true), 2000);
-                                setTimeout(() => updateFlowStep('step-result', true), 2500);
+                                timingInfo = data.data.timing_info;
+                                updateFlowProgress(debugInfo);
                                 
                             } else if (data.type === 'content') {
-                                // 处理内容流
-                                fullContent = data.data.full_content;
-                                updateStreamingMessage(streamingDiv, fullContent, data.data.is_complete);
+                                fullContent += data.data.content;
+                                updateStreamingMessage(streamingDiv, fullContent, false);
                                 
                             } else if (data.type === 'complete') {
-                                // 处理完成信号
                                 fullContent = data.data.full_response;
                                 debugInfo = data.data.debug_info;
-                                updateStreamingMessage(streamingDiv, fullContent, true);
+                                timingInfo = data.data.timing_info;
+                                // 只在complete事件时添加调试和性能信息
+                                updateStreamingMessage(streamingDiv, fullContent, true, debugInfo, timingInfo);
+                                updateFlowProgress(debugInfo);
                                 
                             } else if (data.type === 'error') {
-                                // 处理错误
                                 updateStreamingMessage(streamingDiv, `错误: ${data.data.error}`, true);
                             }
                             
@@ -225,56 +328,12 @@ async function sendMessageStream(messageText) {
     }
 }
 
-async function sendMessage(message = null) {
-    if (isWaiting) return;
-    
-    const input = document.getElementById('messageInput');
-    const sendButton = document.getElementById('sendButton');
-    const messageText = message || input.value.trim();
-    
-    if (!messageText) return;
-    
-    // 清空输入框
-    if (!message) {
-        input.value = '';
-    }
-    
-    // 设置等待状态
-    isWaiting = true;
-    sendButton.disabled = true;
-    sendButton.textContent = '发送中...';
-    
-    try {
-        // 根据消息内容决定是否使用流式
-        const shouldUseStream = messageText.length > 20 || 
-            !messageText.includes('价格') && !messageText.includes('多少钱');
-        
-        if (shouldUseStream) {
-            await sendMessageStream(messageText);
-        } else {
-            // 使用传统的非流式请求
-            await sendMessageNonStream(messageText);
-        }
-        
-    } catch (error) {
-        console.error('发送消息失败:', error);
-        addMessage(`发送失败: ${error.message}`, false);
-    } finally {
-        // 恢复按钮状态
-        isWaiting = false;
-        sendButton.disabled = false;
-        sendButton.textContent = '发送';
-        input.focus();
-    }
-}
-
 async function sendMessageNonStream(messageText) {
     // 显示用户消息
     addMessage(messageText, true);
     
     // 更新流程状态
     updateFlowStep('step-input', true);
-    setTimeout(() => updateFlowStep('step-analyze', true), 500);
     
     // 显示输入指示器
     showTypingIndicator();
@@ -297,21 +356,14 @@ async function sendMessageNonStream(messageText) {
        
        const data = await response.json();
        
-       // 更新流程状态基于调试信息
-       if (data.debug_info) {
-           setTimeout(() => updateFlowStep('step-classify', true), 1000);
-           setTimeout(() => updateFlowStep('step-route', true), 1500);
-           setTimeout(() => updateFlowStep('step-database', true), 2000);
-           setTimeout(() => updateFlowStep('step-generate', true), 2500);
-           setTimeout(() => updateFlowStep('step-result', true), 3000);
-           setTimeout(() => updateFlowStep(null, false), 4000); // 清除高亮
-       }
+       // 更新流程面板
+       updateFlowProgress(data.debug_info);
        
        // 隐藏输入指示器
        hideTypingIndicator();
        
-       // 显示助手回复
-       addMessage(data.response, false, data.debug_info);
+       // 显示回复消息，包含流程和性能信息
+       addMessage(data.response, false, data.debug_info, data.timing_info);
        
    } catch (error) {
        hideTypingIndicator();
@@ -320,11 +372,53 @@ async function sendMessageNonStream(messageText) {
    }
 }
 
+async function sendMessage(message = null) {
+    if (isWaiting) return;
+    
+    const input = document.getElementById('message-input');
+    const sendButton = document.getElementById('send-button');
+    const streamToggle = document.getElementById('stream-toggle');
+    const messageText = message || input.value.trim();
+    
+    if (!messageText) return;
+    
+    // 清空输入框
+    if (!message) {
+        input.value = '';
+    }
+    
+    // 设置等待状态
+    isWaiting = true;
+    sendButton.disabled = true;
+    sendButton.textContent = '发送中...';
+    
+    try {
+        // 根据流式开关决定使用哪种方式
+        const useStream = streamToggle ? streamToggle.checked : true;
+        
+        if (useStream) {
+            await sendMessageStream(messageText);
+        } else {
+            await sendMessageNonStream(messageText);
+        }
+        
+    } catch (error) {
+        console.error('发送消息失败:', error);
+        addMessage(`发送失败: ${error.message}`, false);
+    } finally {
+        // 恢复按钮状态
+        isWaiting = false;
+        sendButton.disabled = false;
+        sendButton.textContent = '发送';
+        input.focus();
+    }
+}
+
 function sendSuggestion(text) {
-    const messageInput = document.getElementById('message-input');
-    if (messageInput && window.salesAssistant) {
-        messageInput.value = text;
-        window.salesAssistant.sendMessage();
+    const input = document.getElementById('message-input');
+    if (input) {
+        input.value = text;
+        sendMessage();
     }
 }
 
@@ -335,425 +429,61 @@ function handleKeyPress(event) {
     }
 }
 
-// 页面加载完成后初始化销售助手
-document.addEventListener('DOMContentLoaded', function() {
-    console.log('销售助手前端已加载');
-    window.salesAssistant = new SalesAssistant();
+// 清理聊天功能
+async function clearChat() {
+    const messagesContainer = document.getElementById('messages');
     
-    // 聚焦输入框
-    const messageInput = document.getElementById('message-input');
-    if (messageInput) {
-        messageInput.focus();
-    }
-});
-
-// 销售助手前端JavaScript代码
-class SalesAssistant {
-    constructor() {
-        this.conversationId = this.generateConversationId();
-        this.isStreaming = false;
-        this.currentStreamingMessage = null;
-        this.setupEventListeners();
-        this.addWelcomeMessage();
-    }
-
-    generateConversationId() {
-        return 'conv_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9);
-    }
-
-    setupEventListeners() {
-        const sendButton = document.getElementById('send-button');
-        const messageInput = document.getElementById('message-input');
-        const streamToggle = document.getElementById('stream-toggle');
-        const clearButton = document.getElementById('clear-chat');
-
-        // 检查元素是否存在
-        if (!sendButton) {
-            console.error('Send button not found');
-            return;
-        }
-        if (!messageInput) {
-            console.error('Message input not found');
-            return;
-        }
-        if (!streamToggle) {
-            console.error('Stream toggle not found');
-            return;
-        }
-        if (!clearButton) {
-            console.error('Clear button not found');
-            return;
-        }
-
-        // 发送按钮点击事件
-        sendButton.addEventListener('click', () => this.sendMessage());
-        
-        // 输入框回车事件
-        messageInput.addEventListener('keypress', (e) => {
-            if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                this.sendMessage();
-            }
+    // 清空消息容器，但保留欢迎消息
+    messagesContainer.innerHTML = `
+        <div class="message assistant">
+            <div class="message-content">
+                您好！我是您的专属销售助手，可以帮您：<br>
+                • 🔍 推荐合适的产品<br>
+                • 💰 查询最新价格和优惠<br>
+                • 🔧 了解详细技术规格<br>
+                • 📦 处理订单和发货咨询<br><br>
+                请告诉我您需要什么帮助？
+            </div>
+        </div>
+    `;
+    
+    // 重置流程面板
+    document.querySelectorAll('.flow-step').forEach(el => {
+        el.classList.remove('active');
+    });
+    
+    try {
+        // 调用后端清理对话历史
+        await fetch('/api/conversations/web_session', {
+            method: 'DELETE'
         });
-
-        // 流式开关事件
-        streamToggle.addEventListener('change', (e) => {
-            console.log('Stream mode:', e.target.checked ? 'enabled' : 'disabled');
-        });
-
-        // 清除聊天记录
-        clearButton.addEventListener('click', () => this.clearChat());
-    }
-
-    addWelcomeMessage() {
-        const welcomeMessage = `
-            👋 欢迎使用智能销售助手！
-            
-            我可以帮助您：
-            • 📱 推荐合适的电子产品
-            • 💰 查询产品价格和优惠信息  
-            • 🔧 了解产品技术规格
-            • 🛒 协助完成购买流程
-            
-            请告诉我您需要什么帮助？
-        `;
-        this.addMessage('assistant', welcomeMessage.trim());
-    }
-
-    async sendMessage() {
-        const messageInput = document.getElementById('message-input');
-        const message = messageInput.value.trim();
-        
-        if (!message || this.isStreaming) return;
-
-        // 添加用户消息到界面
-        this.addMessage('user', message);
-        messageInput.value = '';
-        
-        // 显示加载状态
-        this.showTypingIndicator();
-
-        const streamMode = document.getElementById('stream-toggle').checked;
-        
-        try {
-            if (streamMode) {
-                await this.sendStreamMessage(message);
-            } else {
-                await this.sendNormalMessage(message);
-            }
-        } catch (error) {
-            console.error('发送消息错误:', error);
-            this.addMessage('assistant', '抱歉，发生了错误，请稍后重试。');
-        } finally {
-            this.hideTypingIndicator();
-        }
-    }
-
-    async sendNormalMessage(message) {
-        const startTime = Date.now();
-        
-        try {
-            const response = await fetch('/api/chat', {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                },
-                body: JSON.stringify({
-                    message: message,
-                    conversation_id: this.conversationId,
-                    stream: false
-                })
-            });
-
-            if (!response.ok) {
-                throw new Error(`HTTP ${response.status}: ${response.statusText}`);
-            }
-
-            const data = await response.json();
-            const totalTime = Date.now() - startTime;
-            
-            // 添加助手回复
-            this.addMessage('assistant', data.response);
-            
-            // 显示调试信息和耗时
-            this.addTimingInfo({
-                mode: '非流式',
-                total_request_time: totalTime,
-                ...data.timing_info
-            }, data.debug_info);
-
-        } catch (error) {
-            console.error('非流式请求错误:', error);
-            throw error;
-        }
-    }
-
-    async sendStreamMessage(message) {
-        const startTime = Date.now();
-        this.isStreaming = true;
-        
-        try {
-            const response = await fetch('/api/chat/stream', {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                },
-                body: JSON.stringify({
-                    message: message,
-                    conversation_id: this.conversationId,
-                    stream: true
-                })
-            });
-
-            if (!response.ok) {
-                throw new Error(`HTTP ${response.status}: ${response.statusText}`);
-            }
-
-            const reader = response.body.getReader();
-            const decoder = new TextDecoder();
-            
-            let streamingMessageElement = null;
-            let fullContent = '';
-            let debugInfo = null;
-            let timingInfo = null;
-            
-            while (true) {
-                const { done, value } = await reader.read();
-                
-                if (done) break;
-                
-                const chunk = decoder.decode(value, { stream: true });
-                const lines = chunk.split('\n');
-                
-                for (const line of lines) {
-                    if (line.startsWith('data: ')) {
-                        const dataStr = line.slice(6);
-                        
-                        if (dataStr === '[DONE]') {
-                            this.isStreaming = false;
-                            
-                            // 显示最终的耗时信息
-                            if (timingInfo) {
-                                const totalTime = Date.now() - startTime;
-                                this.addTimingInfo({
-                                    mode: '流式',
-                                    total_request_time: totalTime,
-                                    ...timingInfo
-                                }, debugInfo);
-                            }
-                            return;
-                        }
-                        
-                        try {
-                            const eventData = JSON.parse(dataStr);
-                            
-                            if (eventData.type === 'debug') {
-                                debugInfo = eventData.data.debug_info;
-                                timingInfo = eventData.data.timing_info;
-                            } else if (eventData.type === 'content') {
-                                if (!streamingMessageElement) {
-                                    streamingMessageElement = this.addStreamingMessage();
-                                }
-                                
-                                // 使用增量内容而不是完整内容
-                                const incrementalContent = eventData.data.content;
-                                fullContent += incrementalContent;
-                                this.updateStreamingMessage(streamingMessageElement, fullContent);
-                                
-                            } else if (eventData.type === 'complete') {
-                                if (streamingMessageElement) {
-                                    this.finalizeStreamingMessage(streamingMessageElement, eventData.data.full_response);
-                                }
-                                
-                                // 更新时间信息
-                                timingInfo = eventData.data.timing_info;
-                                debugInfo = eventData.data.debug_info;
-                                
-                            } else if (eventData.type === 'error') {
-                                console.error('流式响应错误:', eventData.data.error);
-                                if (streamingMessageElement) {
-                                    this.updateStreamingMessage(streamingMessageElement, '抱歉，处理您的请求时出现了错误。');
-                                    this.finalizeStreamingMessage(streamingMessageElement, '抱歉，处理您的请求时出现了错误。');
-                                }
-                            }
-                        } catch (parseError) {
-                            console.error('解析SSE数据错误:', parseError, dataStr);
-                        }
-                    }
-                }
-            }
-            
-        } catch (error) {
-            console.error('流式请求错误:', error);
-            this.isStreaming = false;
-            throw error;
-        }
-    }
-
-    addMessage(sender, content, isStreaming = false) {
-        const messagesContainer = document.getElementById('messages');
-        const messageDiv = document.createElement('div');
-        messageDiv.className = `message ${sender}-message`;
-        
-        if (isStreaming) {
-            messageDiv.classList.add('streaming');
-        }
-        
-        const contentDiv = document.createElement('div');
-        contentDiv.className = 'message-content';
-        contentDiv.textContent = content;
-        
-        const timeDiv = document.createElement('div');
-        timeDiv.className = 'message-time';
-        timeDiv.textContent = new Date().toLocaleTimeString();
-        
-        messageDiv.appendChild(contentDiv);
-        messageDiv.appendChild(timeDiv);
-        
-        messagesContainer.appendChild(messageDiv);
-        messagesContainer.scrollTop = messagesContainer.scrollHeight;
-        
-        return messageDiv;
-    }
-
-    addStreamingMessage() {
-        const messagesContainer = document.getElementById('messages');
-        const messageDiv = document.createElement('div');
-        messageDiv.className = 'message assistant-message streaming';
-        
-        const contentDiv = document.createElement('div');
-        contentDiv.className = 'message-content';
-        contentDiv.innerHTML = '<span class="typing-cursor">|</span>';
-        
-        const timeDiv = document.createElement('div');
-        timeDiv.className = 'message-time';
-        timeDiv.textContent = new Date().toLocaleTimeString();
-        
-        messageDiv.appendChild(contentDiv);
-        messageDiv.appendChild(timeDiv);
-        
-        messagesContainer.appendChild(messageDiv);
-        messagesContainer.scrollTop = messagesContainer.scrollHeight;
-        
-        return messageDiv;
-    }
-
-    updateStreamingMessage(messageElement, content) {
-        const contentDiv = messageElement.querySelector('.message-content');
-        contentDiv.innerHTML = content + '<span class="typing-cursor">|</span>';
-        
-        const messagesContainer = document.getElementById('messages');
-        messagesContainer.scrollTop = messagesContainer.scrollHeight;
-    }
-
-    finalizeStreamingMessage(messageElement, finalContent) {
-        const contentDiv = messageElement.querySelector('.message-content');
-        contentDiv.textContent = finalContent;
-        messageElement.classList.remove('streaming');
-        
-        const messagesContainer = document.getElementById('messages');
-        messagesContainer.scrollTop = messagesContainer.scrollHeight;
-    }
-
-    addTimingInfo(timingData, debugInfo) {
-        const messagesContainer = document.getElementById('messages');
-        const timingDiv = document.createElement('div');
-        timingDiv.className = 'timing-info';
-        
-        let timingHtml = `
-            <div class="timing-header">⏱️ 性能统计 (${timingData.mode})</div>
-            <div class="timing-details">
-        `;
-        
-        // 显示各个阶段的耗时
-        if (timingData.graph_execution) {
-            timingHtml += `<div class="timing-item">🧠 LLM处理: <span class="timing-value">${timingData.graph_execution}s</span></div>`;
-        }
-        
-        if (timingData.stream_duration) {
-            timingHtml += `<div class="timing-item">📤 流式输出: <span class="timing-value">${timingData.stream_duration}s</span></div>`;
-        }
-        
-        if (timingData.first_chunk_time) {
-            timingHtml += `<div class="timing-item">⚡ 首个chunk: <span class="timing-value">${timingData.first_chunk_time}s</span></div>`;
-        }
-        
-        if (timingData.total_duration) {
-            timingHtml += `<div class="timing-item">⚙️ 后端总耗时: <span class="timing-value">${timingData.total_duration}s</span></div>`;
-        }
-        
-        if (timingData.total_request_time) {
-            timingHtml += `<div class="timing-item">🌐 请求总耗时: <span class="timing-value">${(timingData.total_request_time / 1000).toFixed(3)}s</span></div>`;
-        }
-        
-        timingHtml += '</div>';
-        
-        // 添加调试信息
-        if (debugInfo) {
-            timingHtml += `
-                <div class="debug-info">
-                    <div class="debug-header">🔍 调试信息</div>
-                    <div class="debug-details">
-                        <div class="debug-item">意图识别: <span class="debug-value">${debugInfo.intent || '未知'}</span></div>
-                        <div class="debug-item">处理步骤: <span class="debug-value">${debugInfo.step || '未知'}</span></div>
-            `;
-            
-            if (debugInfo.has_user_needs) {
-                timingHtml += '<div class="debug-item">✅ 已识别用户需求</div>';
-            }
-            if (debugInfo.has_products) {
-                timingHtml += '<div class="debug-item">✅ 已获取产品推荐</div>';
-            }
-            if (debugInfo.has_price_info) {
-                timingHtml += '<div class="debug-item">✅ 已获取价格信息</div>';
-            }
-            if (debugInfo.has_tech_specs) {
-                timingHtml += '<div class="debug-item">✅ 已获取技术规格</div>';
-            }
-            
-            timingHtml += '</div></div>';
-        }
-        
-        timingDiv.innerHTML = timingHtml;
-        messagesContainer.appendChild(timingDiv);
-        messagesContainer.scrollTop = messagesContainer.scrollHeight;
-    }
-
-    showTypingIndicator() {
-        const indicator = document.getElementById('typing-indicator');
-        if (indicator) {
-            indicator.style.display = 'block';
-        }
-    }
-
-    hideTypingIndicator() {
-        const indicator = document.getElementById('typing-indicator');
-        if (indicator) {
-            indicator.style.display = 'none';
-        }
-    }
-
-    async clearChat() {
-        try {
-            await fetch(`/api/conversations/${this.conversationId}`, {
-                method: 'DELETE'
-            });
-            
-            // 清除界面上的消息
-            const messagesContainer = document.getElementById('messages');
-            messagesContainer.innerHTML = '';
-            
-            // 重新生成会话ID
-            this.conversationId = this.generateConversationId();
-            
-            // 重新添加欢迎消息
-            this.addWelcomeMessage();
-            
-            console.log('聊天记录已清除');
-        } catch (error) {
-            console.error('清除聊天记录失败:', error);
-        }
+    } catch (error) {
+        console.error('清理对话历史失败:', error);
     }
 }
+
+// 初始化页面
+document.addEventListener('DOMContentLoaded', function() {
+    console.log('销售助手前端已加载');
+    
+    // 绑定清理按钮
+    const clearButton = document.getElementById('clear-chat');
+    if (clearButton) {
+        clearButton.addEventListener('click', clearChat);
+    }
+    
+    // 绑定输入框回车事件
+    const messageInput = document.getElementById('message-input');
+    if (messageInput) {
+        messageInput.addEventListener('keypress', handleKeyPress);
+        messageInput.focus();
+    }
+    
+    // 绑定发送按钮
+    const sendButton = document.getElementById('send-button');
+    if (sendButton) {
+        sendButton.addEventListener('click', () => sendMessage());
+    }
+});
 
  
