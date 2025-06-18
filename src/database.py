@@ -155,9 +155,31 @@ class PriceDatabase:
     
     def get_price_info(self, product_name: str) -> Optional[PriceInfo]:
         """根据产品名称获取价格信息"""
+        product_name_lower = product_name.lower()
+        
+        # 直接匹配产品名称
         for price_info in self.price_data.values():
-            if product_name.lower() in price_info.product_name.lower():
+            if product_name_lower in price_info.product_name.lower():
                 return price_info
+        
+        # 如果没有找到，尝试关键词匹配
+        keyword_mappings = {
+            'macbook': 'MacBook Pro',
+            'mac': 'MacBook Pro', 
+            'iphone': 'iPhone 15 Pro',
+            '苹果手机': 'iPhone 15 Pro',
+            'ipad': 'iPad Pro',
+            '平板': 'iPad Pro',
+            'thinkpad': 'ThinkPad X1 Carbon',
+            '联想': 'ThinkPad X1 Carbon'
+        }
+        
+        for keyword, mapped_name in keyword_mappings.items():
+            if keyword in product_name_lower:
+                for price_info in self.price_data.values():
+                    if mapped_name.lower() in price_info.product_name.lower():
+                        return price_info
+        
         return None
 
 
@@ -217,9 +239,31 @@ class SpecsDatabase:
             }
         }
     
-    def get_detailed_specs(self, product_id: str) -> Optional[Dict[str, Any]]:
+    def get_detailed_specs(self, product_name: str) -> Optional[Dict[str, Any]]:
         """获取详细技术规格"""
-        return self.specs_data.get(product_id)
+        # 关键词到产品ID的映射
+        keyword_mappings = {
+            'macbook': 'laptop_001',
+            'mac': 'laptop_001',
+            'iphone': 'smartphone_001', 
+            '苹果手机': 'smartphone_001',
+            'ipad': 'tablet_001',
+            '平板': 'tablet_001',
+            'thinkpad': 'laptop_002',
+            '联想': 'laptop_002'
+        }
+        
+        product_name_lower = product_name.lower()
+        
+        # 尝试关键词匹配
+        for keyword, product_id in keyword_mappings.items():
+            if keyword in product_name_lower:
+                specs = self.specs_data.get(product_id)
+                if specs:
+                    return specs
+        
+        # 如果关键词匹配失败，尝试直接用产品名称作为ID
+        return self.specs_data.get(product_name)
 
 
 class OrderDatabase:
@@ -246,6 +290,51 @@ class OrderDatabase:
             stock_available=product.stock,
             estimated_delivery="3-5个工作日" if product.stock >= quantity else "缺货，预计15个工作日"
         )
+    
+    def create_order(self, product: Product, user_needs: Any) -> Dict[str, Any]:
+        """根据产品和用户需求创建订单"""
+        order_info = OrderInfo(
+            product_id=product.id,
+            product_name=product.name,
+            quantity=1,
+            total_price=product.price,
+            stock_available=product.stock,
+            estimated_delivery="3-5个工作日" if product.stock > 0 else "缺货，预计15个工作日"
+        )
+        
+        return {
+            "order_id": f"ORD_{len(self.orders) + 1:06d}",
+            "product_info": {
+                "id": product.id,
+                "name": product.name,
+                "price": product.price,
+                "brand": product.brand
+            },
+            "order_details": order_info.__dict__,
+            "payment_options": ["支付宝", "微信支付", "银行卡", "花呗分期"],
+            "delivery_options": ["标准配送", "次日达", "上门自提"],
+            "warranty": "1年全国联保",
+            "return_policy": "7天无理由退货"
+        }
+    
+    def create_general_order(self, user_needs: Any) -> Dict[str, Any]:
+        """创建一般订单信息"""
+        return {
+            "order_id": f"ORD_{len(self.orders) + 1:06d}",
+            "status": "待选择产品",
+            "message": "请先选择您要购买的具体产品",
+            "suggested_actions": [
+                "浏览产品推荐",
+                "查看价格信息", 
+                "了解技术规格",
+                "联系客服咨询"
+            ],
+            "contact_info": {
+                "phone": "400-123-4567",
+                "email": "service@example.com",
+                "wechat": "销售助手微信号"
+            }
+        }
 
 
 # 全局数据库实例

@@ -76,7 +76,7 @@
                 <p>为您提供专业的产品咨询和购买建议</p>
             </div>
             
-            <div class="chat-messages" id="chatMessages">
+            <div class="chat-messages" id="messages">
                 <div class="message assistant">
                     <div class="message-content">
                         您好！我是您的专属销售助手，可以帮您：<br>
@@ -100,9 +100,16 @@
             </div>
             
             <div class="chat-input">
+                <div class="input-controls">
+                    <label class="stream-toggle-label">
+                        <input type="checkbox" id="stream-toggle" checked>
+                        <span>流式输出</span>
+                    </label>
+                    <button id="clear-chat" class="clear-button">清除对话</button>
+                </div>
                 <div class="input-group">
-                    <input type="text" id="messageInput" placeholder="输入您的问题..." onkeypress="handleKeyPress(event)">
-                    <button onclick="sendMessage()" id="sendButton">发送</button>
+                    <input type="text" id="message-input" placeholder="输入您的问题..." onkeypress="handleKeyPress(event)">
+                    <button onclick="sendMessage()" id="send-button">发送</button>
                 </div>
             </div>
         </div>
