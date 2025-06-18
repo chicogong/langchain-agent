@@ -1,12 +1,29 @@
 """
-销售助手节点实现
-包含所有处理逻辑节点：需求分析、意图分类、数据查询、回复生成
-每个节点都包含详细的性能监控和日志记录
+销售助手核心节点实现模块
+
+本模块包含销售助手的所有核心处理逻辑节点：
+- 用户需求分析 (analyze_needs)
+- 意图分类 (classify_intent) 
+- 产品查询处理 (handle_product_query)
+- 价格查询处理 (handle_price_query)
+- 技术规格查询处理 (handle_tech_specs_query)
+- 购买意图处理 (handle_purchase_intent)
+- 回复生成 (generate_response)
+
+每个节点都包含详细的性能监控、错误处理和日志记录。
+支持LLM生成的动态口语化提示语功能。
+
+作者: Sales Assistant Team
+版本: 2.0
 """
+
 import json
 import time
 import logging
-from typing import Dict, Any
+import random
+import re
+from typing import Dict, Any, Optional, Tuple
+
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.messages import HumanMessage, AIMessage
 
@@ -14,76 +31,88 @@ from src.state import SalesAssistantState, UserNeeds, IntentType
 # 延迟导入数据库实例避免循环依赖
 # from src.database import product_db, price_db, specs_db, order_db
 from src.custom_llm import create_custom_llm
-import random
 
-# 配置日志
+# ================================
+# 配置和常量定义
+# ================================
+
+# 配置日志记录器
 logger = logging.getLogger(__name__)
 
-# 初始化LLM客户端
+# 初始化全局LLM客户端
 llm_client = create_custom_llm()
 
-# 口语化提示语配置
+# 口语化提示语配置 - 用于生成自然的处理提示
 PROCESSING_PROMPTS = {
-    "intent_analysis": [
-        "我看看",
-        "稍等哈",
-        "我分析下",
-        "了解一下"
-    ],
-    "product_query": [
-        "我找找",
-        "稍等哈",
-        "我挑选下",
-        "推荐几款"
-    ],
-    "price_query": [
-        "我查下价格",
-        "稍等哈",
-        "问问报价",
-        "看看多少钱"
-    ],
-    "specs_query": [
-        "我查下配置",
-        "稍等哈",
-        "看看参数",
-        "了解详情"
-    ],
-    "purchase_intent": [
-        "我安排下",
-        "稍等哈",
-        "协助下单",
-        "办购买"
-    ],
-    "general": [
-        "我想想",
-        "稍等哈",
-        "我看看",
-        "处理下"
-    ],
-    "final_generation": [
-        "我整理下",
-        "稍等哈",
-        "马上好",
-        "组织语言"
-    ]
+    "intent_analysis": ["我看看", "稍等哈", "我分析下", "了解一下"],
+    "product_query": ["我找找", "稍等哈", "我挑选下", "推荐几款"],
+    "price_query": ["我查下价格", "稍等哈", "问问报价", "看看多少钱"],
+    "specs_query": ["我查下配置", "稍等哈", "看看参数", "了解详情"],
+    "purchase_intent": ["我安排下", "稍等哈", "协助下单", "办购买"],
+    "general": ["我想想", "稍等哈", "我看看", "处理下"],
+    "final_generation": ["我整理下", "稍等哈", "马上好", "组织语言"]
 }
 
+# 产品类别关键词映射
+CATEGORY_KEYWORDS = {
+    "laptop": ['笔记本', 'laptop', '电脑', 'macbook', 'thinkpad'],
+    "smartphone": ['手机', 'phone', 'iphone', '电话'],
+    "tablet": ['平板', 'ipad', 'tablet']
+}
+
+# 意图分类关键词映射
+INTENT_KEYWORDS = {
+    IntentType.PRICE_INFO: ['价格', '多少钱', '费用', '成本', '价位', '预算', '便宜', '贵', '优惠', '折扣'],
+    IntentType.TECH_SPECS: ['参数', '配置', '规格', '性能', '处理器', '内存', '存储', '屏幕', '电池', '摄像头', 
+                           '尺寸', '重量', '系统', '芯片', 'cpu', 'gpu', 'ram', '像素'],
+    IntentType.PRODUCT_QUERY: ['推荐', '建议', '哪个好', '选什么', '什么牌子', '介绍', '比较', '有什么', 
+                              '什么型号', '款式', '类型', '种类', '需要一台', '要一台', '想要一台'],
+    IntentType.PURCHASE_INTENT: ['购买', '买', '下单', '订购', '决定']
+}
+
+# ================================
+# 工具函数 - 提示语生成
+# ================================
+
 def get_processing_prompt(prompt_type: str) -> str:
-    """获取随机的口语化提示语"""
+    """
+    获取随机的口语化提示语
+    
+    Args:
+        prompt_type: 提示类型 (intent_analysis, product_query, etc.)
+        
+    Returns:
+        str: 随机选择的提示语
+    """
     prompts = PROCESSING_PROMPTS.get(prompt_type, PROCESSING_PROMPTS["general"])
     return random.choice(prompts)
 
+
 def generate_processing_prompt_with_llm(prompt_type: str, user_message: str = "") -> str:
     """
-    使用LLM生成口语化的处理提示语
+    使用LLM生成个性化的口语化处理提示语
+    
+    这个函数会根据用户的具体消息内容，使用LLM生成更贴合语境的处理提示语。
+    如果LLM生成失败或生成的内容不合理，会自动降级到预设的提示语。
+    
+    Args:
+        prompt_type: 提示类型，决定生成什么类型的提示语
+        user_message: 用户的原始消息，用于生成个性化提示
+        
+    Returns:
+        str: 生成的口语化提示语（2-4字）
+        
+    Examples:
+        >>> generate_processing_prompt_with_llm("specs_query", "MacBook Pro的配置怎么样？")
+        "查配置"
+        >>> generate_processing_prompt_with_llm("price_query", "iPhone多少钱？")
+        "查价格"
     """
     try:
-        from src.custom_llm import create_custom_llm
-        
-        # 创建快速LLM实例
+        # 创建快速响应的LLM实例
         llm = create_custom_llm(temperature=0.0, max_tokens=20, timeout=5)
         
-        # 根据不同类型构建prompt
+        # 构建针对不同意图类型的prompt模板
         prompt_templates = {
             "intent_analysis": f"用户说：{user_message}\n\n请生成一个2-4字的口语化提示，表示正在分析用户意图。要自然、简短，像客服说的话。只输出提示语，不要其他内容。",
             "product_query": f"用户想了解产品：{user_message}\n\n请生成一个2-4字的口语化提示，表示正在查找产品。要自然、简短，像客服说的话。只输出提示语，不要其他内容。",
@@ -95,20 +124,20 @@ def generate_processing_prompt_with_llm(prompt_type: str, user_message: str = ""
         
         prompt = prompt_templates.get(prompt_type, prompt_templates["general"])
         
-        # 调用LLM生成
+        # 调用LLM生成提示语
         response = llm.invoke(prompt)
-        # 处理AIMessage对象
+        
+        # 处理LLM返回的AIMessage对象
         if hasattr(response, 'content'):
             generated_prompt = response.content.strip()
         else:
             generated_prompt = str(response).strip()
         
-        # 验证生成的提示语是否合理
-        if len(generated_prompt) <= 15 and generated_prompt and not '\n' in generated_prompt:
+        # 验证生成的提示语是否符合要求
+        if _is_valid_prompt(generated_prompt):
             logger.info(f"🎯 LLM生成处理提示: {generated_prompt}")
             return generated_prompt
         else:
-            # 如果生成的不合理，使用备用方案
             logger.warning(f"⚠️ LLM生成的提示语不合理: {generated_prompt}，使用备用方案")
             return get_processing_prompt(prompt_type)
             
@@ -116,6 +145,26 @@ def generate_processing_prompt_with_llm(prompt_type: str, user_message: str = ""
         logger.error(f"❌ LLM生成处理提示失败: {str(e)}，使用备用方案")
         return get_processing_prompt(prompt_type)
 
+
+def _is_valid_prompt(prompt: str) -> bool:
+    """
+    验证生成的提示语是否合理
+    
+    Args:
+        prompt: 待验证的提示语
+        
+    Returns:
+        bool: 是否有效
+    """
+    return (
+        len(prompt) <= 15 and 
+        len(prompt) > 0 and 
+        '\n' not in prompt and
+        not prompt.startswith('生成') and  # 避免生成指令性文本
+        not prompt.startswith('请')
+    )
+
+# ================================
 # LLM调用#1：需求分析节点
 def analyze_needs(state: SalesAssistantState) -> Dict[str, Any]:
     """
@@ -152,7 +201,6 @@ def analyze_needs(state: SalesAssistantState) -> Dict[str, Any]:
         
         # 提取预算信息
         budget = None
-        import re
         budget_match = re.search(r'(\d+).*?[元万千]', user_message)
         if budget_match:
             budget_num = int(budget_match.group(1))
