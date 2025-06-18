@@ -296,16 +296,40 @@ async function sendMessageStream(messageText) {
                                 timingInfo = data.data.timing_info;
                                 updateFlowProgress(debugInfo);
                                 
+                            } else if (data.type === 'processing_prompt') {
+                                // 立即显示处理提示语，并保存它
+                                const processingPrompt = data.data.prompt;
+                                updateStreamingMessage(streamingDiv, processingPrompt, false);
+                                // 保存处理提示语，后续内容会追加在它后面
+                                streamingDiv.dataset.processingPrompt = processingPrompt;
+                                streamingDiv.dataset.isProcessingPrompt = 'true';
+                                
                             } else if (data.type === 'content') {
-                                fullContent += data.data.content;
-                                updateStreamingMessage(streamingDiv, fullContent, false);
+                                // 如果有处理提示语，保持它并追加新内容
+                                if (streamingDiv.dataset.isProcessingPrompt === 'true') {
+                                    const processingPrompt = streamingDiv.dataset.processingPrompt || '';
+                                    fullContent += data.data.content;
+                                    // 显示: 处理提示语 + 换行 + 真正的内容
+                                    const displayContent = processingPrompt + '\n\n' + fullContent;
+                                    updateStreamingMessage(streamingDiv, displayContent, false);
+                                } else {
+                                    fullContent += data.data.content;
+                                    updateStreamingMessage(streamingDiv, fullContent, false);
+                                }
                                 
                             } else if (data.type === 'complete') {
-                                fullContent = data.data.full_response;
+                                const fullResponse = data.data.full_response;
                                 debugInfo = data.data.debug_info;
                                 timingInfo = data.data.timing_info;
+                                
+                                // 如果有处理提示语，保持它在最终显示中
+                                let finalContent = fullResponse;
+                                if (streamingDiv.dataset.processingPrompt) {
+                                    finalContent = streamingDiv.dataset.processingPrompt + '\n\n' + fullResponse;
+                                }
+                                
                                 // 只在complete事件时添加调试和性能信息
-                                updateStreamingMessage(streamingDiv, fullContent, true, debugInfo, timingInfo);
+                                updateStreamingMessage(streamingDiv, finalContent, true, debugInfo, timingInfo);
                                 updateFlowProgress(debugInfo);
                                 
                             } else if (data.type === 'error') {

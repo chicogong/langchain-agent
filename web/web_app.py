@@ -227,126 +227,117 @@ async def chat_stream_endpoint(request: ChatRequest):
     
     async def generate_stream():
         try:
-            # 先进行意图识别和数据查询（非LLM部分）
-            process_start = time.time()
+            # 记录请求开始时间
+            request_start = time.time()
+            logger.info(f"🚀 收到流式聊天请求 - 消息: {request.message[:50]}..., 会话ID: {request.conversation_id}")
             
-            # 创建初始状态
-            from src.state import SalesAssistantState
-            from langchain_core.messages import HumanMessage
+            # 初始化或获取对话历史
+            if request.conversation_id not in conversations:
+                conversations[request.conversation_id] = []
             
-            initial_state = SalesAssistantState(
-                messages=[HumanMessage(content=request.message)],
-                conversation_id=request.conversation_id,
-                current_step="initialized"
-            )
+            # 添加用户消息到历史
+            user_message = HumanMessage(content=request.message)
+            conversations[request.conversation_id].append(user_message)
             
-            # 执行非LLM步骤：意图识别、数据查询等
-            from src.nodes import classify_intent, analyze_needs, handle_product_query, handle_price_query, handle_tech_specs_query, handle_purchase_intent
+            # 构建状态
+            state = {
+                "messages": conversations[request.conversation_id],
+                "conversation_id": request.conversation_id
+            }
             
-            logger.info("🔍 开始意图识别")
-            intent_result = classify_intent(initial_state)
-            state = initial_state.copy()  # 保持原始状态
-            state.update(intent_result)   # 只更新意图结果
+            # 立即生成并发送处理提示语
+            prompt_start = time.time()
+            try:
+                from src.nodes import generate_processing_prompt_with_llm
+                processing_prompt = generate_processing_prompt_with_llm("general", request.message)
+                logger.info(f"🎯 生成处理提示: {processing_prompt}")
+            except Exception as e:
+                logger.error(f"❌ 生成处理提示失败: {str(e)}")
+                processing_prompt = "稍等哈"
             
-            intent = state.get("current_intent", "general")
-            logger.info(f"✅ 意图识别完成 - 意图: {intent}")
+            prompt_duration = time.time() - prompt_start
             
-            # 根据意图执行相应的数据查询
-            if intent == "PRODUCT_QUERY":
-                logger.info("🛍️ 执行产品查询")
-                needs_result = analyze_needs(state)
-                state.update(needs_result)
-                product_result = handle_product_query(state)
-                state.update(product_result)
-            elif intent == "PRICE_INFO":
-                logger.info("💰 执行价格查询")
-                price_result = handle_price_query(state)
-                logger.info(f"DEBUG - 价格查询结果: {price_result}")
-                if "error_message" not in price_result:
-                    state.update(price_result)
-                else:
-                    logger.error(f"价格查询失败: {price_result['error_message']}")
-                    # 设置默认价格信息以避免格式化错误
-                    state["price_info"] = {"message": "价格查询失败，请稍后重试"}
-            elif intent == "TECH_SPECS":
-                logger.info("🔧 执行技术规格查询")
-                specs_result = handle_tech_specs_query(state)
-                state.update(specs_result)
-            elif intent == "PURCHASE_INTENT":
-                logger.info("🛒 执行购买意图处理")
-                purchase_result = handle_purchase_intent(state)
-                state.update(purchase_result)
+            # 立即发送处理提示语作为第一个chunk
+            prompt_data = {
+                "type": "processing_prompt",
+                "data": {
+                    "prompt": processing_prompt,
+                    "timestamp": time.time()
+                }
+            }
+            yield f"data: {json.dumps(prompt_data, ensure_ascii=False)}\n\n"
+            logger.info(f"📤 发送处理提示chunk - 内容: '{processing_prompt}', 耗时: {prompt_duration:.3f}s")
             
-            pre_llm_duration = time.time() - process_start
-            logger.info(f"🔄 预处理完成 - 耗时: {pre_llm_duration:.3f}秒")
+            # 执行销售助手逻辑
+            pre_llm_start = time.time()
+            logger.info("🔄 开始执行销售助手流程")
+            
+            try:
+                # 执行图
+                final_state = await app.ainvoke(state)
+                logger.info("✅ 销售助手流程执行完成")
+            except Exception as graph_error:
+                logger.error(f"❌ 销售助手流程执行失败: {str(graph_error)}")
+                final_state = {"error_message": "处理请求时出现问题"}
+            
+            pre_llm_duration = time.time() - pre_llm_start
+            logger.info(f"⏱️ 销售助手流程耗时: {pre_llm_duration:.3f}秒")
             
             # 发送调试信息
+            intent = final_state.get("current_intent", "GENERAL_INQUIRY")
             debug_data = {
                 "type": "debug",
                 "data": {
                     "intent": intent,
+                    "current_step": final_state.get("current_step", "completed"),
                     "debug_info": {
-                        "intent": intent,
-                        "step": state.get("current_step", "未知"),
-                        "has_user_needs": bool(state.get("user_needs")),
-                        "has_products": len(state.get("recommended_products", [])) > 0,
-                        "has_price_info": bool(state.get("price_info")),
-                        "has_tech_specs": bool(state.get("tech_specs")),
-                        "has_order_info": bool(state.get("order_info")),
+                        "has_user_needs": bool(final_state.get("user_needs")),
+                        "has_products": bool(final_state.get("recommended_products")),
+                        "has_price_info": bool(final_state.get("price_info")),
+                        "has_tech_specs": bool(final_state.get("tech_specs")),
+                        "has_order_info": bool(final_state.get("order_info")),
+                        "processing_method": "llm_generated_prompt"
                     },
                     "timing_info": {
+                        **final_state.get("timing_info", {}),
+                        "prompt_generation_duration": round(prompt_duration, 3),
                         "pre_llm_duration": round(pre_llm_duration, 3)
                     }
                 }
             }
             yield f"data: {json.dumps(debug_data, ensure_ascii=False)}\n\n"
             
-            # 现在开始真正的流式LLM调用
-            logger.info("🧠 开始流式LLM调用")
+            # 开始LLM生成
             llm_start = time.time()
+            logger.info("🧠 开始LLM回复生成")
             
-            # 准备LLM上下文
-            context = {}
-            prompt_type = "general_inquiry"
+            # 根据意图确定prompt类型和上下文
+            prompt_type = "general_inquiry"  # 默认值
+            context = {"user_message": request.message}  # 默认上下文
             
             if intent == "PRODUCT_QUERY":
                 prompt_type = "product_recommendation"
-                context = {
-                    "products": state.get("recommended_products", []),
-                    "user_needs": state.get("user_needs", {})
-                }
+                user_needs = final_state.get("user_needs")
+                products = final_state.get("recommended_products", [])
+                context = {"user_needs": user_needs, "products": products}
             elif intent == "PRICE_INFO":
                 prompt_type = "price_inquiry"
-                price_info = state.get("price_info", {})
-                logger.info(f"DEBUG - 从状态获取的price_info: {price_info}")
-                
-                # 如果price_info是PriceInfo对象，转换为字典
-                if hasattr(price_info, '__dict__'):
-                    price_info_dict = price_info.__dict__.copy()
-                    # 处理None值
-                    for key, value in price_info_dict.items():
-                        if value is None:
-                            price_info_dict[key] = "无"
-                    price_info = price_info_dict
-                elif price_info is None:
+                price_info = final_state.get("price_info")
+                if price_info is None:
                     price_info = {"message": "价格信息暂时不可用"}
-                    
                 context = {"price_info": price_info}
-                logger.info(f"DEBUG - 最终context: {context}")
             elif intent == "TECH_SPECS":
                 prompt_type = "tech_specs"
-                tech_specs = state.get("tech_specs", {})
+                tech_specs = final_state.get("tech_specs", {})
                 if tech_specs is None:
                     tech_specs = {"message": "技术规格信息暂时不可用"}
                 context = {"tech_specs": tech_specs}
             elif intent == "PURCHASE_INTENT":
                 prompt_type = "purchase_guidance"
-                order_info = state.get("order_info", {})
+                order_info = final_state.get("order_info", {})
                 if order_info is None:
                     order_info = {"message": "订单信息暂时不可用"}
                 context = {"order_info": order_info}
-            else:
-                context = {"user_message": request.message}
             
             # 使用优化的LLM调用（非流式但快速）
             from src.custom_llm import create_custom_llm
@@ -354,11 +345,46 @@ async def chat_stream_endpoint(request: ChatRequest):
             
             # 构建prompt
             prompts = {
-                "product_recommendation": "作为销售助手，基于用户需求推荐产品：\n\n用户需求：{user_needs}\n推荐产品：{products}\n\n请简洁推荐，突出关键优势。",
-                "price_inquiry": "作为销售助手，提供简洁的价格信息：\n\n价格信息：{price_info}\n\n请简洁回复价格和购买建议。",
-                "tech_specs": "作为销售助手，介绍产品技术规格：\n\n技术规格：{tech_specs}\n\n请简洁介绍关键技术参数。",
-                "purchase_guidance": "作为销售助手，提供购买指导：\n\n订单信息：{order_info}\n\n请提供购买流程指导。",
-                "general_inquiry": "作为销售助手，回答用户咨询：\n\n用户问题：{user_message}\n\n请提供有帮助的回答。"
+                "product_recommendation": """根据用户需求推荐产品，用自然口语化的语气回复。
+
+用户需求：{user_needs}
+推荐产品：{products}
+
+要求：语气轻松自然，像朋友聊天。""",
+
+                "price_inquiry": """告诉用户价格信息，用口语化的语气。
+
+价格信息：{price_info}
+
+要求：语气自然亲切。""",
+
+                "tech_specs": """请用客服语音通话的方式介绍产品技术规格：
+
+技术规格：{tech_specs}
+
+要求：
+1. 语气自然平和，就像电话客服在跟客户介绍产品
+2. 不要使用任何markdown符号（如**、#、-等）
+3. 不要太夸张，保持专业但亲切的语调
+4. 用简单易懂的话解释技术术语
+5. 语速适中，信息清晰
+6. 适当使用"这个"、"那个"、"呢"、"哈"等口语词汇
+7. 重点信息可以重复强调，但要自然
+8. 整体就像真人在电话里介绍产品一样
+
+输出纯文本，不要任何格式符号。""",
+
+                "purchase_guidance": """指导用户购买流程，用亲切的语气。
+
+订单信息：{order_info}
+
+要求：语气温暖贴心。""",
+
+                "general_inquiry": """回答用户问题，用友好自然的语气。
+
+用户问题：{user_message}
+
+要求：语气友好自然。"""
             }
             
             prompt_template = prompts.get(prompt_type, prompts["general_inquiry"])

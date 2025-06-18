@@ -14,12 +14,107 @@ from src.state import SalesAssistantState, UserNeeds, IntentType
 # 延迟导入数据库实例避免循环依赖
 # from src.database import product_db, price_db, specs_db, order_db
 from src.custom_llm import create_custom_llm
+import random
 
 # 配置日志
 logger = logging.getLogger(__name__)
 
 # 初始化LLM客户端
 llm_client = create_custom_llm()
+
+# 口语化提示语配置
+PROCESSING_PROMPTS = {
+    "intent_analysis": [
+        "我看看",
+        "稍等哈",
+        "我分析下",
+        "了解一下"
+    ],
+    "product_query": [
+        "我找找",
+        "稍等哈",
+        "我挑选下",
+        "推荐几款"
+    ],
+    "price_query": [
+        "我查下价格",
+        "稍等哈",
+        "问问报价",
+        "看看多少钱"
+    ],
+    "specs_query": [
+        "我查下配置",
+        "稍等哈",
+        "看看参数",
+        "了解详情"
+    ],
+    "purchase_intent": [
+        "我安排下",
+        "稍等哈",
+        "协助下单",
+        "办购买"
+    ],
+    "general": [
+        "我想想",
+        "稍等哈",
+        "我看看",
+        "处理下"
+    ],
+    "final_generation": [
+        "我整理下",
+        "稍等哈",
+        "马上好",
+        "组织语言"
+    ]
+}
+
+def get_processing_prompt(prompt_type: str) -> str:
+    """获取随机的口语化提示语"""
+    prompts = PROCESSING_PROMPTS.get(prompt_type, PROCESSING_PROMPTS["general"])
+    return random.choice(prompts)
+
+def generate_processing_prompt_with_llm(prompt_type: str, user_message: str = "") -> str:
+    """
+    使用LLM生成口语化的处理提示语
+    """
+    try:
+        from src.custom_llm import create_custom_llm
+        
+        # 创建快速LLM实例
+        llm = create_custom_llm(temperature=0.0, max_tokens=20, timeout=5)
+        
+        # 根据不同类型构建prompt
+        prompt_templates = {
+            "intent_analysis": f"用户说：{user_message}\n\n请生成一个2-4字的口语化提示，表示正在分析用户意图。要自然、简短，像客服说的话。只输出提示语，不要其他内容。",
+            "product_query": f"用户想了解产品：{user_message}\n\n请生成一个2-4字的口语化提示，表示正在查找产品。要自然、简短，像客服说的话。只输出提示语，不要其他内容。",
+            "price_query": f"用户询问价格：{user_message}\n\n请生成一个2-4字的口语化提示，表示正在查询价格。要自然、简短，像客服说的话。只输出提示语，不要其他内容。",
+            "specs_query": f"用户询问规格：{user_message}\n\n请生成一个2-4字的口语化提示，表示正在查看配置参数。要自然、简短，像客服说的话。只输出提示语，不要其他内容。",
+            "purchase_intent": f"用户想购买：{user_message}\n\n请生成一个2-4字的口语化提示，表示正在处理购买。要自然、简短，像客服说的话。只输出提示语，不要其他内容。",
+            "general": f"用户说：{user_message}\n\n请生成一个2-4字的口语化提示，表示正在处理。要自然、简短，像客服说的话。只输出提示语，不要其他内容。"
+        }
+        
+        prompt = prompt_templates.get(prompt_type, prompt_templates["general"])
+        
+        # 调用LLM生成
+        response = llm.invoke(prompt)
+        # 处理AIMessage对象
+        if hasattr(response, 'content'):
+            generated_prompt = response.content.strip()
+        else:
+            generated_prompt = str(response).strip()
+        
+        # 验证生成的提示语是否合理
+        if len(generated_prompt) <= 15 and generated_prompt and not '\n' in generated_prompt:
+            logger.info(f"🎯 LLM生成处理提示: {generated_prompt}")
+            return generated_prompt
+        else:
+            # 如果生成的不合理，使用备用方案
+            logger.warning(f"⚠️ LLM生成的提示语不合理: {generated_prompt}，使用备用方案")
+            return get_processing_prompt(prompt_type)
+            
+    except Exception as e:
+        logger.error(f"❌ LLM生成处理提示失败: {str(e)}，使用备用方案")
+        return get_processing_prompt(prompt_type)
 
 # LLM调用#1：需求分析节点
 def analyze_needs(state: SalesAssistantState) -> Dict[str, Any]:
@@ -36,6 +131,9 @@ def analyze_needs(state: SalesAssistantState) -> Dict[str, Any]:
     
     user_message = messages[-1].content
     logger.info(f"📝 分析用户消息: {user_message[:100]}...")
+    
+    # 立即返回口语化提示
+    processing_prompt = get_processing_prompt("intent_analysis")  # 使用通用分析提示
     
     try:
         # 分析用户消息中的关键词
@@ -82,6 +180,7 @@ def analyze_needs(state: SalesAssistantState) -> Dict[str, Any]:
         return {
             "user_needs": user_needs,
             "current_step": "needs_analyzed",
+            "processing_prompt": processing_prompt,  # 添加处理提示
             "timing_info": {
                 "needs_analysis_duration": round(analysis_duration, 3),
                 "needs_total_duration": round(total_duration, 3)
@@ -96,11 +195,119 @@ def analyze_needs(state: SalesAssistantState) -> Dict[str, Any]:
         }
 
 
-# 意图分类节点（基于关键词匹配）
+def _classify_intent_with_llm(user_message: str) -> str:
+    """
+    使用LLM进行意图分类
+    返回意图类型字符串，失败时抛出异常
+    """
+    logger.info("🧠 尝试使用LLM进行意图分类")
+    llm_start = time.time()
+    
+    try:
+        # 创建LLM实例，使用低温度确保一致性
+        llm = create_custom_llm(temperature=0, max_tokens=50)
+        
+        # 构建意图分类提示词
+        prompt = f"""
+请分析以下用户消息的意图，从以下选项中选择一个：
+
+1. PRODUCT_QUERY - 产品咨询和推荐（用户询问产品推荐、比较、介绍等）
+2. PRICE_INFO - 价格查询（用户询问价格、费用、优惠等）
+3. TECH_SPECS - 技术规格（用户询问配置、参数、性能等）
+4. PURCHASE_INTENT - 购买意向（用户明确表达购买特定产品）
+5. GENERAL_INQUIRY - 一般咨询（其他类型的询问）
+
+用户消息："{user_message}"
+
+请只返回对应的意图类型，不要包含其他内容。
+"""
+        
+        # 调用LLM
+        response = llm.invoke(prompt)
+        
+        # 提取响应内容
+        if hasattr(response, 'content'):
+            intent_text = response.content.strip()
+        else:
+            intent_text = str(response).strip()
+        
+        # 验证并映射意图
+        intent_mapping = {
+            'PRODUCT_QUERY': IntentType.PRODUCT_QUERY,
+            'PRICE_INFO': IntentType.PRICE_INFO,
+            'TECH_SPECS': IntentType.TECH_SPECS,
+            'PURCHASE_INTENT': IntentType.PURCHASE_INTENT,
+            'GENERAL_INQUIRY': IntentType.GENERAL_INQUIRY
+        }
+        
+        intent = intent_mapping.get(intent_text, None)
+        if intent is None:
+            raise ValueError(f"LLM返回了无效的意图类型: {intent_text}")
+        
+        llm_duration = time.time() - llm_start
+        logger.info(f"✅ LLM意图分类成功 - 意图: {intent}, 耗时: {llm_duration:.3f}s")
+        
+        return intent, llm_duration
+        
+    except Exception as e:
+        llm_duration = time.time() - llm_start
+        logger.warning(f"⚠️ LLM意图分类失败 - 耗时: {llm_duration:.3f}s, 错误: {str(e)}")
+        raise e
+
+
+def _classify_intent_with_keywords(user_message: str) -> str:
+    """
+    使用关键词匹配进行意图分类（降级方案）
+    """
+    logger.info("🔍 使用关键词匹配进行意图分类")
+    keyword_start = time.time()
+    
+    user_message_lower = user_message.lower()
+    intent = IntentType.GENERAL_INQUIRY  # 默认意图
+    
+    # 价格相关关键词
+    price_keywords = ['价格', '多少钱', '费用', '成本', '价位', '预算', '便宜', '贵', '优惠', '折扣']
+    if any(keyword in user_message_lower for keyword in price_keywords):
+        intent = IntentType.PRICE_INFO
+        logger.info(f"🔍 关键词匹配到价格意图: {intent}")
+    
+    # 技术规格关键词
+    spec_keywords = ['参数', '配置', '规格', '性能', '处理器', '内存', '存储', '屏幕', '电池', '摄像头', 
+                     '尺寸', '重量', '系统', '芯片', 'cpu', 'gpu', 'ram', '像素']
+    if any(keyword in user_message_lower for keyword in spec_keywords):
+        intent = IntentType.TECH_SPECS
+        logger.info(f"🔍 关键词匹配到技术规格意图: {intent}")
+    
+    # 产品推荐关键词（优先级最高）
+    product_keywords = ['推荐', '建议', '哪个好', '选什么', '什么牌子', '介绍', '比较', '有什么', 
+                       '什么型号', '款式', '类型', '种类', '需要一台', '要一台', '想要一台']
+    if any(keyword in user_message_lower for keyword in product_keywords):
+        intent = IntentType.PRODUCT_QUERY
+        logger.info(f"🔍 关键词匹配到产品查询意图: {intent}")
+    
+    # 购买意向关键词（在没有推荐关键词时才判断）
+    elif any(keyword in user_message_lower for keyword in ['购买', '买', '下单', '订购', '决定']):
+        # 检查是否有明确的产品名称
+        specific_products = ['macbook', 'iphone', 'ipad', 'thinkpad']
+        if any(product in user_message_lower for product in specific_products):
+            intent = IntentType.PURCHASE_INTENT
+            logger.info(f"🔍 关键词匹配到购买意图: {intent}")
+        else:
+            # 没有明确产品名称，可能是寻求推荐
+            intent = IntentType.PRODUCT_QUERY
+            logger.info(f"🔍 关键词转换为产品查询意图: {intent}")
+    
+    keyword_duration = time.time() - keyword_start
+    logger.info(f"✅ 关键词意图分类完成 - 意图: {intent}, 耗时: {keyword_duration:.3f}s")
+    
+    return intent, keyword_duration
+
+
+# 意图分类节点（LLM优先，关键词降级）
 def classify_intent(state: SalesAssistantState) -> Dict[str, Any]:
     """
     确定用户的主要意图，决定后续处理路径
-    使用关键词匹配，避免LLM调用的复杂性和不稳定性
+    优先使用LLM分类，失败时降级为关键词匹配
     """
     start_time = time.time()
     logger.info("🎯 开始意图分类")
@@ -109,58 +316,49 @@ def classify_intent(state: SalesAssistantState) -> Dict[str, Any]:
     if not messages:
         logger.error("❌ 没有找到用户消息")
         return {"error_message": "没有找到用户消息"}
-    user_message = messages[-1].content.lower()
-    user_needs = state.get("user_needs")
     
-    logger.info(f"DEBUG - 意图分类: 分析消息='{user_message[:50]}...'")
+    user_message = messages[-1].content
+    logger.info(f"📝 分析用户消息: {user_message[:100]}...")
     
-    # 基于关键词的意图分类
-    classification_start = time.time()
-    intent = IntentType.GENERAL_INQUIRY  # 默认意图
+    # 立即返回口语化提示，让用户知道正在处理
+    processing_prompt = get_processing_prompt("intent_analysis")
     
-    # 价格相关关键词
-    price_keywords = ['价格', '多少钱', '费用', '成本', '价位', '预算', '便宜', '贵', '优惠', '折扣']
-    if any(keyword in user_message for keyword in price_keywords):
-        intent = IntentType.PRICE_INFO
-        logger.info(f"DEBUG - 匹配到价格意图: {intent}")
+    intent = None
+    llm_duration = 0
+    keyword_duration = 0
+    classification_method = "unknown"
     
-    # 技术规格关键词
-    spec_keywords = ['参数', '配置', '规格', '性能', '处理器', '内存', '存储', '屏幕', '电池', '摄像头', 
-                     '尺寸', '重量', '系统', '芯片', 'cpu', 'gpu', 'ram', '像素']
-    if any(keyword in user_message for keyword in spec_keywords):
-        intent = IntentType.TECH_SPECS
-        logger.info(f"DEBUG - 匹配到技术规格意图: {intent}")
+    try:
+        # 首先尝试使用LLM进行意图分类
+        intent, llm_duration = _classify_intent_with_llm(user_message)
+        classification_method = "llm"
+        
+    except Exception as llm_error:
+        logger.warning(f"⚠️ LLM意图分类失败，降级为关键词匹配: {str(llm_error)}")
+        
+        try:
+            # LLM失败，降级为关键词匹配
+            intent, keyword_duration = _classify_intent_with_keywords(user_message)
+            classification_method = "keywords"
+            
+        except Exception as keyword_error:
+            # 关键词匹配也失败，使用默认意图
+            logger.error(f"❌ 关键词匹配也失败: {str(keyword_error)}")
+            intent = IntentType.GENERAL_INQUIRY
+            classification_method = "default"
     
-    # 产品推荐关键词（优先级最高）
-    product_keywords = ['推荐', '建议', '哪个好', '选什么', '什么牌子', '介绍', '比较', '有什么', 
-                       '什么型号', '款式', '类型', '种类', '需要一台', '要一台', '想要一台']
-    if any(keyword in user_message for keyword in product_keywords):
-        intent = IntentType.PRODUCT_QUERY
-        logger.info(f"DEBUG - 匹配到产品查询意图: {intent}")
-    
-    # 购买意向关键词（在没有推荐关键词时才判断）
-    elif any(keyword in user_message for keyword in ['购买', '买', '下单', '订购', '决定']):
-        # 检查是否有明确的产品名称
-        specific_products = ['macbook', 'iphone', 'ipad', 'thinkpad']
-        if any(product in user_message for product in specific_products):
-            intent = IntentType.PURCHASE_INTENT
-            logger.info(f"DEBUG - 匹配到购买意图: {intent}")
-        else:
-            # 没有明确产品名称，可能是寻求推荐
-            intent = IntentType.PRODUCT_QUERY
-            logger.info(f"DEBUG - 转换为产品查询意图: {intent}")
-    
-    classification_duration = time.time() - classification_start
     total_duration = time.time() - start_time
     
-    logger.info(f"DEBUG - 最终意图分类结果: {intent}")
-    logger.info(f"✅ 意图分类完成 - 意图: {intent}, 分类耗时: {classification_duration:.3f}s, 总耗时: {total_duration:.3f}s")
+    logger.info(f"✅ 意图分类完成 - 意图: {intent}, 方法: {classification_method}, 总耗时: {total_duration:.3f}s")
     
     return {
         "current_intent": intent,
         "current_step": "intent_classified",
+        "processing_prompt": processing_prompt,  # 添加处理提示
         "timing_info": {
-            "intent_classification_duration": round(classification_duration, 3),
+            "intent_classification_method": classification_method,
+            "intent_llm_duration": round(llm_duration, 3) if llm_duration > 0 else 0,
+            "intent_keyword_duration": round(keyword_duration, 3) if keyword_duration > 0 else 0,
             "intent_total_duration": round(total_duration, 3)
         }
     }
@@ -177,6 +375,9 @@ def handle_product_query(state: SalesAssistantState) -> Dict[str, Any]:
     if not user_needs:
         logger.warning("⚠️ 用户需求信息缺失")
         return {"error_message": "用户需求信息缺失"}
+    
+    # 立即返回口语化提示
+    processing_prompt = get_processing_prompt("product_query")
     
     try:
         # 数据库查询
@@ -203,6 +404,7 @@ def handle_product_query(state: SalesAssistantState) -> Dict[str, Any]:
         return {
             "recommended_products": recommended_products[:3],  # 最多推荐3个产品
             "current_step": "products_found",
+            "processing_prompt": processing_prompt,  # 添加处理提示
             "timing_info": {
                 "product_db_duration": round(db_duration, 3),
                 "product_query_total_duration": round(total_duration, 3)
@@ -225,6 +427,9 @@ def handle_price_query(state: SalesAssistantState) -> Dict[str, Any]:
         logger.error("❌ 没有找到用户消息")
         return {"error_message": "没有找到用户消息"}
     user_message = messages[-1].content
+    
+    # 立即返回口语化提示
+    processing_prompt = get_processing_prompt("price_query")
     
     try:
         # 从消息中提取产品名称
@@ -262,6 +467,7 @@ def handle_price_query(state: SalesAssistantState) -> Dict[str, Any]:
         return {
             "price_info": price_info,
             "current_step": "price_found",
+            "processing_prompt": processing_prompt,  # 添加处理提示
             "timing_info": {
                 "price_extraction_duration": round(extraction_duration, 3),
                 "price_db_duration": round(db_duration, 3),
@@ -285,6 +491,9 @@ def handle_tech_specs_query(state: SalesAssistantState) -> Dict[str, Any]:
         logger.error("❌ 没有找到用户消息")
         return {"error_message": "没有找到用户消息"}
     user_message = messages[-1].content
+    
+    # 立即返回口语化提示
+    processing_prompt = get_processing_prompt("specs_query")
     
     try:
         # 从消息中提取产品名称
@@ -322,6 +531,7 @@ def handle_tech_specs_query(state: SalesAssistantState) -> Dict[str, Any]:
         return {
             "tech_specs": tech_specs,
             "current_step": "specs_found",
+            "processing_prompt": processing_prompt,  # 添加处理提示
             "timing_info": {
                 "specs_extraction_duration": round(extraction_duration, 3),
                 "specs_db_duration": round(db_duration, 3),
@@ -342,6 +552,9 @@ def handle_purchase_intent(state: SalesAssistantState) -> Dict[str, Any]:
     
     user_needs = state.get("user_needs")
     recommended_products = state.get("recommended_products", [])
+    
+    # 立即返回口语化提示
+    processing_prompt = get_processing_prompt("purchase_intent")
     
     try:
         # 创建订单处理
@@ -367,6 +580,7 @@ def handle_purchase_intent(state: SalesAssistantState) -> Dict[str, Any]:
         return {
             "order_info": order_info,
             "current_step": "order_created",
+            "processing_prompt": processing_prompt,  # 添加处理提示
             "timing_info": {
                 "order_creation_duration": round(order_duration, 3),
                 "purchase_intent_total_duration": round(total_duration, 3)
@@ -594,40 +808,40 @@ def _invoke_llm_for_response(prompt_type: str, context: Dict[str, Any], use_stre
         # 根据prompt类型构建不同的提示词
         prompts = {
             "product_recommendation": """
-作为销售助手，基于用户需求推荐产品：
+根据用户需求推荐产品，用自然口语化的语气回复。
 
 用户需求：{user_needs}
 推荐产品：{products}
 
-请简洁推荐，突出关键优势。
+要求：语气轻松自然，像朋友聊天。
 """,
             "price_inquiry": """
-作为销售助手，提供简洁的价格信息：
+告诉用户价格信息，用口语化的语气。
 
 价格信息：{price_info}
 
-请简洁回复价格和购买建议。
+要求：语气自然亲切。
 """,
             "tech_specs": """
-作为专业的销售助手，为用户详细介绍产品的技术规格：
+介绍产品技术规格，用通俗易懂的话。
 
 技术规格：{tech_specs}
 
-请用通俗易懂的语言解释技术参数，突出关键优势。回复要专业、易懂。
+要求：通俗易懂，口语化表达。
 """,
             "purchase_guidance": """
-作为专业的销售助手，为用户提供购买指导：
+指导用户购买流程，用亲切的语气。
 
 订单信息：{order_info}
 
-请提供购买流程、付款方式、配送信息等详细指导。回复要详细、实用。
+要求：语气温暖贴心。
 """,
             "general_inquiry": """
-作为专业的销售助手，回答用户的一般咨询：
+回答用户问题，用友好自然的语气。
 
 用户问题：{user_message}
 
-请提供有帮助的、专业的回答。如果涉及产品推荐，可以引导用户提供更多需求信息。
+要求：语气友好自然。
 """
         }
         
