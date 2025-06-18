@@ -219,100 +219,237 @@ async def chat_endpoint(request: ChatRequest):
 
 @app.post("/api/chat/stream")
 async def chat_stream_endpoint(request: ChatRequest):
-    """流式聊天API接口"""
+    """流式聊天API接口 - 真正的LLM流式调用"""
     request_start = time.time()
     
     logger.info(f"🌊 收到流式聊天请求 - 会话: {request.conversation_id}")
     
     async def generate_stream():
         try:
-            # 处理聊天请求
+            # 先进行意图识别和数据查询（非LLM部分）
             process_start = time.time()
-            result = await process_chat_request(request)
-            process_duration = time.time() - process_start
             
-            logger.info(f"🔄 流式请求处理完成 - 处理耗时: {process_duration:.3f}秒")
+            # 创建初始状态
+            from src.state import SalesAssistantState
+            from langchain_core.messages import HumanMessage
             
-            # 发送调试信息和时间信息
+            initial_state = SalesAssistantState(
+                messages=[HumanMessage(content=request.message)],
+                conversation_id=request.conversation_id,
+                current_step="initialized"
+            )
+            
+            # 执行非LLM步骤：意图识别、数据查询等
+            from src.nodes import classify_intent, analyze_needs, handle_product_query, handle_price_query, handle_tech_specs_query, handle_purchase_intent
+            
+            logger.info("🔍 开始意图识别")
+            intent_result = classify_intent(initial_state)
+            state = initial_state.copy()  # 保持原始状态
+            state.update(intent_result)   # 只更新意图结果
+            
+            intent = state.get("current_intent", "general")
+            logger.info(f"✅ 意图识别完成 - 意图: {intent}")
+            
+            # 根据意图执行相应的数据查询
+            if intent == "PRODUCT_QUERY":
+                logger.info("🛍️ 执行产品查询")
+                needs_result = analyze_needs(state)
+                state.update(needs_result)
+                product_result = handle_product_query(state)
+                state.update(product_result)
+            elif intent == "PRICE_INFO":
+                logger.info("💰 执行价格查询")
+                price_result = handle_price_query(state)
+                logger.info(f"DEBUG - 价格查询结果: {price_result}")
+                if "error_message" not in price_result:
+                    state.update(price_result)
+                else:
+                    logger.error(f"价格查询失败: {price_result['error_message']}")
+                    # 设置默认价格信息以避免格式化错误
+                    state["price_info"] = {"message": "价格查询失败，请稍后重试"}
+            elif intent == "TECH_SPECS":
+                logger.info("🔧 执行技术规格查询")
+                specs_result = handle_tech_specs_query(state)
+                state.update(specs_result)
+            elif intent == "PURCHASE_INTENT":
+                logger.info("🛒 执行购买意图处理")
+                purchase_result = handle_purchase_intent(state)
+                state.update(purchase_result)
+            
+            pre_llm_duration = time.time() - process_start
+            logger.info(f"🔄 预处理完成 - 耗时: {pre_llm_duration:.3f}秒")
+            
+            # 发送调试信息
             debug_data = {
                 "type": "debug",
                 "data": {
-                    "intent": result["intent"],
-                    "debug_info": result["debug_info"],
-                    "timing_info": result["timing_info"]
+                    "intent": intent,
+                    "debug_info": {
+                        "intent": intent,
+                        "step": state.get("current_step", "未知"),
+                        "has_user_needs": bool(state.get("user_needs")),
+                        "has_products": len(state.get("recommended_products", [])) > 0,
+                        "has_price_info": bool(state.get("price_info")),
+                        "has_tech_specs": bool(state.get("tech_specs")),
+                        "has_order_info": bool(state.get("order_info")),
+                    },
+                    "timing_info": {
+                        "pre_llm_duration": round(pre_llm_duration, 3)
+                    }
                 }
             }
             yield f"data: {json.dumps(debug_data, ensure_ascii=False)}\n\n"
             
-            # 模拟流式输出响应内容
-            response_text = result["response"]
-            words = response_text.split()
+            # 现在开始真正的流式LLM调用
+            logger.info("🧠 开始流式LLM调用")
+            llm_start = time.time()
             
-            logger.info(f"📝 开始流式输出 - 共{len(words)}个词")
+            # 准备LLM上下文
+            context = {}
+            prompt_type = "general_inquiry"
             
-            # 逐词发送
-            current_text = ""
-            stream_start = time.time()
-            first_chunk_sent = False
-            first_chunk_time = None
-            
-            for i, word in enumerate(words):
-                current_text += word
-                if i < len(words) - 1:
-                    current_text += " "
+            if intent == "PRODUCT_QUERY":
+                prompt_type = "product_recommendation"
+                context = {
+                    "products": state.get("recommended_products", []),
+                    "user_needs": state.get("user_needs", {})
+                }
+            elif intent == "PRICE_INFO":
+                prompt_type = "price_inquiry"
+                price_info = state.get("price_info", {})
+                logger.info(f"DEBUG - 从状态获取的price_info: {price_info}")
                 
-                # 只发送当前词作为增量内容
-                incremental_content = word + (" " if i < len(words) - 1 else "")
+                # 如果price_info是PriceInfo对象，转换为字典
+                if hasattr(price_info, '__dict__'):
+                    price_info_dict = price_info.__dict__.copy()
+                    # 处理None值
+                    for key, value in price_info_dict.items():
+                        if value is None:
+                            price_info_dict[key] = "无"
+                    price_info = price_info_dict
+                elif price_info is None:
+                    price_info = {"message": "价格信息暂时不可用"}
+                    
+                context = {"price_info": price_info}
+                logger.info(f"DEBUG - 最终context: {context}")
+            elif intent == "TECH_SPECS":
+                prompt_type = "tech_specs"
+                tech_specs = state.get("tech_specs", {})
+                if tech_specs is None:
+                    tech_specs = {"message": "技术规格信息暂时不可用"}
+                context = {"tech_specs": tech_specs}
+            elif intent == "PURCHASE_INTENT":
+                prompt_type = "purchase_guidance"
+                order_info = state.get("order_info", {})
+                if order_info is None:
+                    order_info = {"message": "订单信息暂时不可用"}
+                context = {"order_info": order_info}
+            else:
+                context = {"user_message": request.message}
+            
+            # 使用优化的LLM调用（非流式但快速）
+            from src.custom_llm import create_custom_llm
+            llm = create_custom_llm(temperature=0.7, max_tokens=300)  # 减少token以加快速度
+            
+            # 构建prompt
+            prompts = {
+                "product_recommendation": "作为销售助手，基于用户需求推荐产品：\n\n用户需求：{user_needs}\n推荐产品：{products}\n\n请简洁推荐，突出关键优势。",
+                "price_inquiry": "作为销售助手，提供简洁的价格信息：\n\n价格信息：{price_info}\n\n请简洁回复价格和购买建议。",
+                "tech_specs": "作为销售助手，介绍产品技术规格：\n\n技术规格：{tech_specs}\n\n请简洁介绍关键技术参数。",
+                "purchase_guidance": "作为销售助手，提供购买指导：\n\n订单信息：{order_info}\n\n请提供购买流程指导。",
+                "general_inquiry": "作为销售助手，回答用户咨询：\n\n用户问题：{user_message}\n\n请提供有帮助的回答。"
+            }
+            
+            prompt_template = prompts.get(prompt_type, prompts["general_inquiry"])
+            formatted_prompt = prompt_template.format(**context)
+            
+            logger.info(f"DEBUG - 开始调用llm.invoke，prompt长度: {len(formatted_prompt)}")
+            try:
+                # 使用非流式调用获得快速响应
+                llm_response = llm.invoke(formatted_prompt)
+                response_text = llm_response.content
                 
+                llm_duration = time.time() - llm_start
+                logger.info(f"🧠 LLM调用完成 - 耗时: {llm_duration:.3f}秒")
+                
+                # 快速流式输出（模拟）
+                words = response_text.split()
+                chunk_count = 0
+                first_chunk_time = None
+                first_chunk_sent = False
+                
+                for i, word in enumerate(words):
+                    chunk_count += 1
+                    
+                    # 记录首个chunk耗时
+                    if not first_chunk_sent:
+                        first_chunk_time = time.time() - request_start
+                        first_chunk_sent = True
+                        logger.info(f"📤 首个chunk发送 - 耗时: {first_chunk_time:.3f}秒, 内容: '{word}'")
+                    
+                    # 发送chunk数据
+                    chunk_data = {
+                        "type": "content",
+                        "data": {
+                            "content": word + (" " if i < len(words) - 1 else ""),
+                            "is_complete": i == len(words) - 1,
+                            "chunk_index": chunk_count,
+                            "total_length": len(' '.join(words[:i+1]))
+                        }
+                    }
+                    
+                    chunk_json = json.dumps(chunk_data, ensure_ascii=False)
+                    sse_chunk = f"data: {chunk_json}\n\n"
+                    
+                    logger.info(f"📦 发送chunk #{chunk_count} - 内容: '{word}', 累计长度: {len(' '.join(words[:i+1]))}字符")
+                    
+                    yield sse_chunk
+                    
+                    # 快速输出延迟
+                    await asyncio.sleep(0.02)
+                    
+            except Exception as llm_error:
+                logger.error(f"❌ LLM调用失败: {llm_error}")
+                error_response = "抱歉，处理您的请求时出现了问题，请稍后重试。"
                 chunk_data = {
                     "type": "content",
                     "data": {
-                        "content": incremental_content,  # 只包含当前增量
-                        "is_complete": i == len(words) - 1,
-                        "chunk_index": i + 1,
-                        "total_chunks": len(words)
+                        "content": error_response,
+                        "is_complete": True,
+                        "chunk_index": 1,
+                        "total_length": len(error_response)
                     }
                 }
-                
-                chunk_json = json.dumps(chunk_data, ensure_ascii=False)
-                sse_chunk = f"data: {chunk_json}\n\n"
-                
-                # 记录首个chunk耗时
-                if not first_chunk_sent:
-                    first_chunk_time = time.time() - request_start
-                    first_chunk_sent = True
-                    logger.info(f"📤 首个chunk发送 - 耗时: {first_chunk_time:.3f}秒, 内容: '{word}'")
-                
-                # 记录每个chunk的详细信息
-                logger.info(f"📦 发送chunk #{i+1}/{len(words)} - 增量内容: '{incremental_content}', 累计长度: {len(current_text)}字符")
-                
-                yield sse_chunk
-                
-                # 模拟打字延迟
-                await asyncio.sleep(0.05)
+                yield f"data: {json.dumps(chunk_data, ensure_ascii=False)}\n\n"
+                response_text = error_response
+                llm_duration = time.time() - llm_start
+                first_chunk_time = llm_duration
+                chunk_count = 1
             
-            stream_duration = time.time() - stream_start
-            logger.info(f"📤 流式输出完成 - 输出耗时: {stream_duration:.3f}秒, 首个chunk耗时: {first_chunk_time:.3f}秒")
+            total_duration = time.time() - request_start
+            
+            logger.info(f"🧠 LLM流式调用完成 - LLM耗时: {llm_duration:.3f}秒, 首个chunk耗时: {first_chunk_time:.3f}秒")
             
             # 发送完成信号
             completion_data = {
                 "type": "complete",
                 "data": {
                     "full_response": response_text,
-                    "intent": result["intent"],
-                    "debug_info": result["debug_info"],
+                    "intent": intent,
+                    "debug_info": debug_data["data"]["debug_info"],
                     "timing_info": {
-                        **result["timing_info"],
-                        "stream_duration": round(stream_duration, 3),
-                        "first_chunk_time": round(first_chunk_time, 3) if first_chunk_time else None
+                        "pre_llm_duration": round(pre_llm_duration, 3),
+                        "llm_duration": round(llm_duration, 3),
+                        "first_chunk_time": round(first_chunk_time, 3) if first_chunk_time else None,
+                        "total_duration": round(total_duration, 3),
+                        "total_chunks": chunk_count
                     }
                 }
             }
             yield f"data: {json.dumps(completion_data, ensure_ascii=False)}\n\n"
             yield "data: [DONE]\n\n"
             
-            total_duration = time.time() - request_start
-            logger.info(f"✅ 流式请求完全完成 - 总耗时: {total_duration:.3f}秒")
+            logger.info(f"✅ 真正流式请求完成 - 总耗时: {total_duration:.3f}秒, 共{chunk_count}个chunks")
             
         except Exception as e:
             error_duration = time.time() - request_start

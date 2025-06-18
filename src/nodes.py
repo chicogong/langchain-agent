@@ -29,7 +29,7 @@ def analyze_needs(state: SalesAssistantState) -> Dict[str, Any]:
     start_time = time.time()
     logger.info("📋 开始用户需求分析")
     
-    messages = state["messages"]
+    messages = state.get("messages", [])
     if not messages:
         logger.warning("⚠️ 没有收到用户消息")
         return {"error_message": "没有收到用户消息"}
@@ -105,7 +105,10 @@ def classify_intent(state: SalesAssistantState) -> Dict[str, Any]:
     start_time = time.time()
     logger.info("🎯 开始意图分类")
     
-    messages = state["messages"]
+    messages = state.get("messages", [])
+    if not messages:
+        logger.error("❌ 没有找到用户消息")
+        return {"error_message": "没有找到用户消息"}
     user_message = messages[-1].content.lower()
     user_needs = state.get("user_needs")
     
@@ -217,7 +220,10 @@ def handle_price_query(state: SalesAssistantState) -> Dict[str, Any]:
     start_time = time.time()
     logger.info("💰 开始价格查询处理")
     
-    messages = state["messages"]
+    messages = state.get("messages", [])
+    if not messages:
+        logger.error("❌ 没有找到用户消息")
+        return {"error_message": "没有找到用户消息"}
     user_message = messages[-1].content
     
     try:
@@ -274,7 +280,10 @@ def handle_tech_specs_query(state: SalesAssistantState) -> Dict[str, Any]:
     start_time = time.time()
     logger.info("🔧 开始技术规格查询处理")
     
-    messages = state["messages"]
+    messages = state.get("messages", [])
+    if not messages:
+        logger.error("❌ 没有找到用户消息")
+        return {"error_message": "没有找到用户消息"}
     user_message = messages[-1].content
     
     try:
@@ -424,7 +433,7 @@ def _generate_product_response(state: SalesAssistantState) -> Dict[str, Any]:
             "products": recommended_products,
             "user_needs": user_needs.__dict__ if user_needs else {}
         },
-        use_stream=False  # 产品推荐使用非流式以获得更快响应
+        use_stream=True  # 产品推荐也使用流式以获得更快的首个chunk
     )
     
     total_duration = time.time() - start_time
@@ -456,7 +465,7 @@ def _generate_price_response(state: SalesAssistantState) -> Dict[str, Any]:
     llm_result = _invoke_llm_for_response(
         prompt_type="price_inquiry",
         context={"price_info": price_info},
-        use_stream=False  # 价格查询使用非流式以获得更快响应
+        use_stream=True  # 价格查询也使用流式以获得更快的首个chunk
     )
     
     total_duration = time.time() - start_time
@@ -585,19 +594,19 @@ def _invoke_llm_for_response(prompt_type: str, context: Dict[str, Any], use_stre
         # 根据prompt类型构建不同的提示词
         prompts = {
             "product_recommendation": """
-作为专业的销售助手，基于用户需求推荐以下产品：
+作为销售助手，基于用户需求推荐产品：
 
 用户需求：{user_needs}
 推荐产品：{products}
 
-请为每个产品提供详细的推荐理由，突出其优势和适用场景。回复要专业、友好。
+请简洁推荐，突出关键优势。
 """,
             "price_inquiry": """
-作为专业的销售助手，为用户提供详细的价格信息：
+作为销售助手，提供简洁的价格信息：
 
 价格信息：{price_info}
 
-请提供清晰的价格对比和购买建议，包括性价比分析。回复要准确、有帮助。
+请简洁回复价格和购买建议。
 """,
             "tech_specs": """
 作为专业的销售助手，为用户详细介绍产品的技术规格：
@@ -627,7 +636,7 @@ def _invoke_llm_for_response(prompt_type: str, context: Dict[str, Any], use_stre
         
         # 创建LLM客户端
         llm_creation_start = time.time()
-        llm = create_custom_llm(temperature=0.7, max_tokens=1000)
+        llm = create_custom_llm(temperature=0.7, max_tokens=500)  # 减少token数量以加快生成
         llm_creation_duration = time.time() - llm_creation_start
         
         # 调用LLM

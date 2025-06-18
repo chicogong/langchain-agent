@@ -155,9 +155,31 @@ class PriceDatabase:
     
     def get_price_info(self, product_name: str) -> Optional[PriceInfo]:
         """根据产品名称获取价格信息"""
+        product_name_lower = product_name.lower()
+        
+        # 直接匹配产品名称
         for price_info in self.price_data.values():
-            if product_name.lower() in price_info.product_name.lower():
+            if product_name_lower in price_info.product_name.lower():
                 return price_info
+        
+        # 如果没有找到，尝试关键词匹配
+        keyword_mappings = {
+            'macbook': 'MacBook Pro',
+            'mac': 'MacBook Pro', 
+            'iphone': 'iPhone 15 Pro',
+            '苹果手机': 'iPhone 15 Pro',
+            'ipad': 'iPad Pro',
+            '平板': 'iPad Pro',
+            'thinkpad': 'ThinkPad X1 Carbon',
+            '联想': 'ThinkPad X1 Carbon'
+        }
+        
+        for keyword, mapped_name in keyword_mappings.items():
+            if keyword in product_name_lower:
+                for price_info in self.price_data.values():
+                    if mapped_name.lower() in price_info.product_name.lower():
+                        return price_info
+        
         return None
 
 
@@ -217,9 +239,31 @@ class SpecsDatabase:
             }
         }
     
-    def get_detailed_specs(self, product_id: str) -> Optional[Dict[str, Any]]:
+    def get_detailed_specs(self, product_name: str) -> Optional[Dict[str, Any]]:
         """获取详细技术规格"""
-        return self.specs_data.get(product_id)
+        # 关键词到产品ID的映射
+        keyword_mappings = {
+            'macbook': 'laptop_001',
+            'mac': 'laptop_001',
+            'iphone': 'smartphone_001', 
+            '苹果手机': 'smartphone_001',
+            'ipad': 'tablet_001',
+            '平板': 'tablet_001',
+            'thinkpad': 'laptop_002',
+            '联想': 'laptop_002'
+        }
+        
+        product_name_lower = product_name.lower()
+        
+        # 尝试关键词匹配
+        for keyword, product_id in keyword_mappings.items():
+            if keyword in product_name_lower:
+                specs = self.specs_data.get(product_id)
+                if specs:
+                    return specs
+        
+        # 如果关键词匹配失败，尝试直接用产品名称作为ID
+        return self.specs_data.get(product_name)
 
 
 class OrderDatabase:

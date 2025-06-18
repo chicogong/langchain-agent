@@ -212,7 +212,8 @@ class CustomLLMClient:
                     delta = choices[0].get("delta", {})
                     content = delta.get("content", "")
                     
-                    if content:
+                    # 确保content不为None
+                    if content and content is not None:
                         yield content
                         
         except Exception as e:
