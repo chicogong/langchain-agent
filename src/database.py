@@ -246,6 +246,51 @@ class OrderDatabase:
             stock_available=product.stock,
             estimated_delivery="3-5个工作日" if product.stock >= quantity else "缺货，预计15个工作日"
         )
+    
+    def create_order(self, product: Product, user_needs: Any) -> Dict[str, Any]:
+        """根据产品和用户需求创建订单"""
+        order_info = OrderInfo(
+            product_id=product.id,
+            product_name=product.name,
+            quantity=1,
+            total_price=product.price,
+            stock_available=product.stock,
+            estimated_delivery="3-5个工作日" if product.stock > 0 else "缺货，预计15个工作日"
+        )
+        
+        return {
+            "order_id": f"ORD_{len(self.orders) + 1:06d}",
+            "product_info": {
+                "id": product.id,
+                "name": product.name,
+                "price": product.price,
+                "brand": product.brand
+            },
+            "order_details": order_info.__dict__,
+            "payment_options": ["支付宝", "微信支付", "银行卡", "花呗分期"],
+            "delivery_options": ["标准配送", "次日达", "上门自提"],
+            "warranty": "1年全国联保",
+            "return_policy": "7天无理由退货"
+        }
+    
+    def create_general_order(self, user_needs: Any) -> Dict[str, Any]:
+        """创建一般订单信息"""
+        return {
+            "order_id": f"ORD_{len(self.orders) + 1:06d}",
+            "status": "待选择产品",
+            "message": "请先选择您要购买的具体产品",
+            "suggested_actions": [
+                "浏览产品推荐",
+                "查看价格信息", 
+                "了解技术规格",
+                "联系客服咨询"
+            ],
+            "contact_info": {
+                "phone": "400-123-4567",
+                "email": "service@example.com",
+                "wechat": "销售助手微信号"
+            }
+        }
 
 
 # 全局数据库实例

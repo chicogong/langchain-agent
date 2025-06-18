@@ -1,11 +1,12 @@
 """
 自定义LLM客户端
-支持内部LLM代理服务
+支持内部LLM代理服务，支持流式和非流式调用
 """
 import json
 import os
 import httpx
-from typing import Dict, Any, List, Optional
+import asyncio
+from typing import Dict, Any, List, Optional, AsyncGenerator, Callable
 from langchain_core.messages import BaseMessage, AIMessage, HumanMessage
 from langchain_core.prompts import ChatPromptTemplate
 
@@ -15,7 +16,7 @@ load_dotenv()
 
 
 class CustomLLMClient:
-    """自定义LLM客户端，适配内部LLM代理服务"""
+    """自定义LLM客户端，适配内部LLM代理服务，支持流式和非流式调用"""
     
     def __init__(
         self,
@@ -55,7 +56,62 @@ class CustomLLMClient:
                 converted.append({"role": "system", "content": message.content})
         return converted
     
-    async def ainvoke(self, input_data, **kwargs) -> AIMessage:
+    def _parse_sse_line(self, line: str) -> Optional[Dict[str, Any]]:
+        """解析SSE格式的数据行"""
+        line = line.strip()
+        if not line:
+            return None
+        
+        if line.startswith("data: "):
+            data_part = line[6:]  # 移除"data: "前缀
+            
+            if data_part == "[DONE]":
+                return {"done": True}
+            
+            try:
+                return json.loads(data_part)
+            except json.JSONDecodeError:
+                return None
+        
+        return None
+    
+    async def _handle_stream_response(
+        self, 
+        response: httpx.Response,
+        callback: Optional[Callable[[str], None]] = None
+    ) -> str:
+        """处理流式响应"""
+        full_content = ""
+        
+        async for line in response.aiter_lines():
+            chunk_data = self._parse_sse_line(line)
+            if not chunk_data:
+                continue
+                
+            if chunk_data.get("done"):
+                break
+            
+            # 提取内容
+            choices = chunk_data.get("choices", [])
+            if choices:
+                delta = choices[0].get("delta", {})
+                content = delta.get("content", "")
+                
+                if content:
+                    full_content += content
+                    # 如果有回调函数，实时调用
+                    if callback:
+                        callback(content)
+        
+        return full_content
+    
+    async def ainvoke(
+        self, 
+        input_data, 
+        stream_callback: Optional[Callable[[str], None]] = None,
+        use_stream: bool = False,
+        **kwargs
+    ) -> AIMessage:
         """异步调用LLM"""
         # 处理不同类型的输入
         if isinstance(input_data, ChatPromptTemplate):
@@ -80,6 +136,9 @@ class CustomLLMClient:
             "max_tokens": self.max_tokens
         }
         
+        if use_stream:
+            request_data["stream"] = True
+        
         try:
             # 发送请求
             response = await self.client.post(
@@ -88,9 +147,13 @@ class CustomLLMClient:
             )
             response.raise_for_status()
             
-            # 解析响应
-            result = response.json()
-            content = result["choices"][0]["message"]["content"]
+            if use_stream:
+                # 处理流式响应
+                content = await self._handle_stream_response(response, stream_callback)
+            else:
+                # 处理非流式响应
+                result = response.json()
+                content = result["choices"][0]["message"]["content"]
             
             return AIMessage(content=content)
             
@@ -99,10 +162,111 @@ class CustomLLMClient:
             print(error_msg)
             return AIMessage(content="抱歉，我遇到了一些技术问题，请稍后再试。")
     
+    async def astream(
+        self, 
+        input_data, 
+        **kwargs
+    ) -> AsyncGenerator[str, None]:
+        """异步流式生成器"""
+        # 处理不同类型的输入
+        if isinstance(input_data, ChatPromptTemplate):
+            formatted_messages = input_data.format_messages(**kwargs)
+        elif isinstance(input_data, list):
+            formatted_messages = input_data
+        else:
+            from langchain_core.messages import HumanMessage
+            formatted_messages = [HumanMessage(content=str(input_data))]
+        
+        # 转换为API格式
+        api_messages = self._convert_messages_to_openai_format(formatted_messages)
+        
+        # 构建请求数据
+        request_data = {
+            "model": self.model,
+            "messages": api_messages,
+            "temperature": self.temperature,
+            "max_tokens": self.max_tokens,
+            "stream": True
+        }
+        
+        try:
+            # 发送请求
+            response = await self.client.post(
+                self.base_url,
+                json=request_data
+            )
+            response.raise_for_status()
+            
+            # 处理流式响应
+            async for line in response.aiter_lines():
+                chunk_data = self._parse_sse_line(line)
+                if not chunk_data:
+                    continue
+                    
+                if chunk_data.get("done"):
+                    break
+                
+                # 提取内容
+                choices = chunk_data.get("choices", [])
+                if choices:
+                    delta = choices[0].get("delta", {})
+                    content = delta.get("content", "")
+                    
+                    if content:
+                        yield content
+                        
+        except Exception as e:
+            error_msg = f"LLM流式调用失败: {str(e)}"
+            print(error_msg)
+            yield "抱歉，我遇到了一些技术问题，请稍后再试。"
+    
     def invoke(self, input_data, **kwargs) -> AIMessage:
         """同步调用LLM"""
-        import asyncio
-        return asyncio.run(self.ainvoke(input_data, **kwargs))
+        # 处理不同类型的输入
+        if isinstance(input_data, ChatPromptTemplate):
+            formatted_messages = input_data.format_messages(**kwargs)
+        elif isinstance(input_data, list):
+            formatted_messages = input_data
+        else:
+            from langchain_core.messages import HumanMessage
+            formatted_messages = [HumanMessage(content=str(input_data))]
+        
+        # 转换为API格式
+        api_messages = self._convert_messages_to_openai_format(formatted_messages)
+        
+        # 构建请求数据
+        request_data = {
+            "model": self.model,
+            "messages": api_messages,
+            "temperature": self.temperature,
+            "max_tokens": self.max_tokens
+        }
+        
+        try:
+            # 使用同步httpx客户端
+            with httpx.Client(
+                timeout=self.timeout,
+                headers={
+                    "Authorization": f"Bearer {self.token}",
+                    "Content-Type": "application/json"
+                }
+            ) as sync_client:
+                response = sync_client.post(
+                    self.base_url,
+                    json=request_data
+                )
+                response.raise_for_status()
+                
+                # 处理非流式响应
+                result = response.json()
+                content = result["choices"][0]["message"]["content"]
+                
+                return AIMessage(content=content)
+                
+        except Exception as e:
+            error_msg = f"LLM调用失败: {str(e)}"
+            print(error_msg)
+            return AIMessage(content="抱歉，我遇到了一些技术问题，请稍后再试。")
     
     async def aclose(self):
         """关闭HTTP客户端"""
@@ -110,7 +274,11 @@ class CustomLLMClient:
 
 
 # 全局LLM实例创建函数
-def create_custom_llm(temperature: float = 0.7, max_tokens: int = 1000) -> CustomLLMClient:
+def create_custom_llm(
+    temperature: float = 0.7, 
+    max_tokens: int = 1000,
+    timeout: int = 60
+) -> CustomLLMClient:
     """创建自定义LLM实例"""
     # 从环境变量读取配置
     token = os.getenv("CUSTOM_LLM_TOKEN", "xxx")
@@ -122,5 +290,6 @@ def create_custom_llm(temperature: float = 0.7, max_tokens: int = 1000) -> Custo
         base_url=base_url,
         model=model,
         temperature=temperature,
-        max_tokens=max_tokens
+        max_tokens=max_tokens,
+        timeout=timeout
     ) 
