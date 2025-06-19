@@ -44,11 +44,11 @@ llm_client = create_custom_llm()
 
 # 口语化即时响应语映射
 INSTANT_RESPONSE_PROMPTS = {
-    "product_query": ["正在为您查询产品信息...", "让我来看看有什么合适的产品", "正在搜索相关产品"],
-    "price_query": ["正在查询最新价格...", "让我查查价格信息", "正在获取价格数据"],
-    "tech_specs": ["正在查询详细配置...", "让我看看技术参数", "正在获取规格信息"],
-    "purchase_intent": ["正在处理您的订单需求...", "让我帮您确认订单信息", "正在准备购买流程"],
-    "complex_analysis": ["正在分析您的需求...", "让我仔细分析一下", "正在处理复杂查询"],
+    "product_query": ["稍等", "我看看", "让我看看"],
+    "price_query": ["稍等", "我查查", "等等"],
+    "tech_specs": ["嗯", "我看下", "稍等"],
+    "purchase_intent": ["好的", "明白了", "了解"],
+    "complex_analysis": ["稍等", "我想想", "嗯"],
 }
 
 # 产品类别关键词映射
@@ -144,15 +144,15 @@ def generate_instant_response_with_llm(intent: str, user_message: str = "") -> s
     """
     try:
         # 创建快速响应的LLM实例
-        llm = create_custom_llm(temperature=0.0, max_tokens=20, timeout=5)
+        llm = create_custom_llm(temperature=0.0, max_tokens=10, timeout=5)
         
         # 构建针对不同意图类型的prompt模板
         prompt_templates = {
-            "PRODUCT_QUERY": f"用户想了解产品：{user_message}\n\n请生成一个简短的口语化即时响应语，表示正在查找产品。要自然、简短，像客服说的话。只输出响应语，不要其他内容。",
-            "PRICE_INFO": f"用户询问价格：{user_message}\n\n请生成一个简短的口语化即时响应语，表示正在查询价格。要自然、简短，像客服说的话。只输出响应语，不要其他内容。",
-            "TECH_SPECS": f"用户询问规格：{user_message}\n\n请生成一个简短的口语化即时响应语，表示正在查看配置参数。要自然、简短，像客服说的话。只输出响应语，不要其他内容。",
-            "PURCHASE_INTENT": f"用户想购买：{user_message}\n\n请生成一个简短的口语化即时响应语，表示正在处理购买。要自然、简短，像客服说的话。只输出响应语，不要其他内容。",
-            "GENERAL_INQUIRY": f"用户说：{user_message}\n\n请生成一个简短的口语化即时响应语，表示正在处理。要自然、简短，像客服说的话。只输出响应语，不要其他内容。"
+            "PRODUCT_QUERY": f"用户想了解产品：{user_message}\n\n请生成一个2-4字的自然口语化响应，像人说话一样，表示正在处理。例如：'稍等'、'我看看'、'让我看看'等。只输出响应语，不要其他内容。",
+            "PRICE_INFO": f"用户询问价格：{user_message}\n\n请生成一个2-4字的自然口语化响应，像人说话一样，表示正在处理。例如：'稍等'、'我查查'、'等等'等。只输出响应语，不要其他内容。",
+            "TECH_SPECS": f"用户询问规格：{user_message}\n\n请生成一个2-4字的自然口语化响应，像人说话一样，表示正在处理。例如：'嗯'、'我看下'、'稍等'等。只输出响应语，不要其他内容。",
+            "PURCHASE_INTENT": f"用户想购买：{user_message}\n\n请生成一个2-4字的自然口语化响应，像人说话一样，表示理解和处理。例如：'好的'、'明白了'、'了解'等。只输出响应语，不要其他内容。",
+            "GENERAL_INQUIRY": f"用户说：{user_message}\n\n请生成一个2-4字的自然口语化响应，像人说话一样，表示正在处理。例如：'稍等'、'我想想'、'嗯'等。只输出响应语，不要其他内容。"
         }
         
         prompt = prompt_templates.get(intent, prompt_templates["GENERAL_INQUIRY"])
@@ -190,11 +190,13 @@ def _is_valid_prompt(prompt: str) -> bool:
         bool: 是否有效
     """
     return (
-        len(prompt) <= 15 and 
-        len(prompt) > 0 and 
+        len(prompt) <= 4 and  # 最多4个字
+        len(prompt) >= 1 and  # 最少2个字
         '\n' not in prompt and
         not prompt.startswith('生成') and  # 避免生成指令性文本
-        not prompt.startswith('请')
+        not prompt.startswith('请') and
+        '...' not in prompt and  # 避免省略号
+        '。' not in prompt  # 避免句号
     )
 
 # ================================
@@ -895,40 +897,60 @@ def _invoke_llm_for_response(prompt_type: str, context: Dict[str, Any], use_stre
         # 根据prompt类型构建不同的提示词
         prompts = {
             "product_recommendation": """
-根据用户需求推荐产品，用自然口语化的语气回复。
+你是一个经验丰富的销售顾问，像朋友聊天一样给用户推荐产品。
 
 用户需求：{user_needs}
 推荐产品：{products}
 
-要求：语气轻松自然，像朋友聊天。
+请用轻松自然的语气推荐产品，就像朋友在给建议一样：
+- 不要太正式，要亲切自然
+- 可以用"我觉得"、"建议你"、"这个不错"这样的口语表达
+- 解释为什么推荐，但不要太长篇大论
+- 语气要真诚热情，像真的想帮用户找到合适产品
 """,
             "price_inquiry": """
-告诉用户价格信息，用口语化的语气。
+你是个熟悉市场行情的销售，用自然的语气告诉用户价格。
 
 价格信息：{price_info}
 
-要求：语气自然亲切。
+请用自然亲切的语气回答价格问题：
+- 像朋友聊天一样，不要太正式
+- 可以说"这个价位是..."、"大概要..."、"现在的价格..."
+- 如果有优惠可以提一下，但别太推销
+- 语气要实在，不夸张
 """,
             "tech_specs": """
-介绍产品技术规格，用通俗易懂的话。
+你是个懂技术但会说人话的顾问，用通俗的话介绍产品配置。
 
 技术规格：{tech_specs}
 
-要求：通俗易懂，口语化表达。
+请用通俗易懂的话介绍配置：
+- 不要太技术化，要让普通人听得懂
+- 可以用比喻，比如"这个配置挺不错的"、"够用了"
+- 重点说用户关心的，别全部列一遍
+- 语气要轻松，像在给朋友解释
 """,
             "purchase_guidance": """
-指导用户购买流程，用亲切的语气。
+你是个贴心的销售，帮助用户完成购买。
 
 订单信息：{order_info}
 
-要求：语气温暖贴心。
+请用温暖贴心的语气指导购买：
+- 语气要温和，像朋友在帮忙
+- 可以说"你看这样..."、"我帮你..."、"放心，这个..."
+- 让用户感到安心和被照顾
+- 别太着急，要有耐心
 """,
             "general_inquiry": """
-回答用户问题，用友好自然的语气。
+你是个友善的客服，用自然的语气回答用户问题。
 
 用户问题：{user_message}
 
-要求：语气友好自然。
+请用友好自然的语气回答：
+- 就像平常聊天一样，别太正式
+- 可以用"嗯"、"是这样的"、"我来告诉你"这样的开头
+- 语气要温和友善，让用户感到舒服
+- 如果不确定可以诚实说"我了解一下"或"稍等我确认下"
 """
         }
         
