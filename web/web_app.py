@@ -32,6 +32,25 @@ from langchain_core.messages import HumanMessage, AIMessage
 # 延迟导入sales_agent避免启动时的依赖问题
 # from src.sales_agent import graph
 
+def get_conversation_id(request_body, headers: dict) -> str:
+    """
+    获取对话ID，优先级：
+    1. 请求体中的conversation_id（如果不为空）
+    2. Header中的x-task-id
+    3. 默认值"default"
+    """
+    # 如果请求体中有conversation_id且不为空，优先使用
+    if hasattr(request_body, 'conversation_id') and request_body.conversation_id and request_body.conversation_id.strip():
+        return request_body.conversation_id.strip()
+    
+    # 检查header中的x-task-id
+    x_task_id = headers.get('x-task-id') or headers.get('X-Task-Id') or headers.get('X-TASK-ID')
+    if x_task_id and x_task_id.strip():
+        return x_task_id.strip()
+    
+    # 默认值
+    return "default"
+
 # 解析命令行参数
 def parse_args():
     parser = argparse.ArgumentParser(description='智能销售助手Web服务')
@@ -423,12 +442,16 @@ async def process_chat_request(request: ChatRequest) -> Dict[str, Any]:
         raise HTTPException(status_code=500, detail=f"处理请求时发生错误: {str(e)}")
 
 @app.post("/api/chat", response_model=ChatResponse)
-async def chat_endpoint(request: ChatRequest):
+async def chat_endpoint(request: ChatRequest, fastapi_request: Request):
     """非流式聊天API接口"""
     request_start = time.time()
     client_ip = "unknown"
     
     try:
+        # 获取真实的conversation_id（支持header中的x-task-id）
+        actual_conversation_id = get_conversation_id(request, dict(fastapi_request.headers))
+        request.conversation_id = actual_conversation_id
+        
         logger.info(f"📡 收到非流式聊天请求 - 会话: {request.conversation_id}")
         
         result = await process_chat_request(request)
@@ -479,9 +502,13 @@ async def chat_endpoint(request: ChatRequest):
         )
 
 @app.post("/api/chat/stream")
-async def chat_stream_endpoint(request: ChatRequest):
+async def chat_stream_endpoint(request: ChatRequest, fastapi_request: Request):
     """流式聊天API接口 - 使用标准OpenAI兼容协议"""
     request_start = time.time()
+    
+    # 获取真实的conversation_id（支持header中的x-task-id）
+    actual_conversation_id = get_conversation_id(request, dict(fastapi_request.headers))
+    request.conversation_id = actual_conversation_id
     
     logger.info(f"🌊 收到流式聊天请求 - 会话: {request.conversation_id}")
     

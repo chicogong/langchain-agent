@@ -129,6 +129,7 @@ docker-compose down
 - **持久化**: 自动保存到 `data/conversation_history.json`
 - **自动恢复**: 重启后自动加载历史对话
 - **API支持**: 提供对话历史查询和清除接口
+- **灵活ID支持**: 支持请求体`conversation_id`和Header`x-task-id`两种方式传递会话ID
 
 ### 🎙️ 口语化提示语系统
 - **即时响应语**: "稍等"、"我看看"、"查价格" 等2-4字自然表达
@@ -156,19 +157,171 @@ HOST=0.0.0.0                   # 服务主机
 PORT=8000                      # 服务端口
 ```
 
+### 🆔 会话ID获取优先级
+1. **请求体中的conversation_id**（优先级最高）
+2. **请求头中的x-task-id**（备选方案）
+3. **默认值"default"**（兜底方案）
+
 ## 📡 主要API接口
 
-### 聊天接口
+### 聊天接口（OpenAI兼容协议）
+
+#### 非流式聊天
+**接口**: `POST /api/chat`
+
+**请求格式**:
+```json
+{
+  "message": "用户消息内容",
+  "conversation_id": "会话ID (可选)"
+}
+```
+
+**请求头支持**:
+- `x-task-id`: 任务ID，当conversation_id为空时作为会话ID使用
+- `Content-Type: application/json`
+
+**响应格式**:
+```json
+{
+  "response": "助手回复内容",
+  "intent": "识别的用户意图",
+  "debug_info": {
+    "intent": "PRODUCT_QUERY",
+    "step": "completed",
+    "has_user_needs": true,
+    "has_products": false,
+    "has_price_info": false,
+    "has_tech_specs": false,
+    "has_order_info": false
+  },
+  "timing_info": {
+    "graph_execution": 2.56,
+    "total_duration": 2.561
+  }
+}
+```
+
+**示例**:
 ```bash
-# 非流式聊天
+# 通过请求体传递会话ID
 curl -X POST "http://localhost:8000/api/chat" \
   -H "Content-Type: application/json" \
   -d '{"message": "我想买一台笔记本电脑", "conversation_id": "user_123"}'
 
+# 通过Header传递任务ID
+curl -X POST "http://localhost:8000/api/chat" \
+  -H "Content-Type: application/json" \
+  -H "x-task-id: task_456" \
+  -d '{"message": "我想买一台笔记本电脑"}'
+```
+
+#### 流式聊天（OpenAI兼容协议）
+**接口**: `POST /api/chat/stream`
+
+**请求格式**: 同非流式接口
+
+**响应格式**: Server-Sent Events (SSE)，遵循OpenAI `chat.completion.chunk` 格式
+
+```javascript
+// 即时响应语（带特殊标识）
+data: {
+  "id": "chatcmpl-abc123",
+  "object": "chat.completion.chunk",
+  "created": 1234567890,
+  "model": "sales-assistant",
+  "choices": [{
+    "index": 0,
+    "delta": {
+      "content": "稍等",
+      "role": "assistant"
+    },
+    "finish_reason": null
+  }],
+  "usage": null,
+  "system_fingerprint": "sales-product_query"
+}
+
+// 实时调试信息
+data: {
+  "id": "chatcmpl-abc123",
+  "object": "chat.completion.chunk",
+  "created": 1234567890,
+  "model": "sales-assistant",
+  "choices": [{
+    "index": 0,
+    "delta": {},
+    "finish_reason": null
+  }],
+  "usage": null,
+  "system_fingerprint": "debug-intent-start",
+  "x_debug_info": {
+    "step": "intent_classification_started",
+    "message": "开始LLM意图识别",
+    "timing": {"intent_start_time": 0.123}
+  }
+}
+
+// 内容流式输出
+data: {
+  "id": "chatcmpl-abc123",
+  "object": "chat.completion.chunk",
+  "created": 1234567890,
+  "model": "sales-assistant",
+  "choices": [{
+    "index": 0,
+    "delta": {
+      "content": "根据您的需求"
+    },
+    "finish_reason": null
+  }],
+  "usage": {
+    "prompt_tokens": 68,
+    "completion_tokens": 45,
+    "total_tokens": 113
+  }
+}
+
+// 完成标识
+data: {
+  "id": "chatcmpl-abc123",
+  "object": "chat.completion.chunk",
+  "created": 1234567890,
+  "model": "sales-assistant",
+  "choices": [{
+    "index": 0,
+    "delta": {},
+    "finish_reason": "stop"
+  }],
+  "usage": {
+    "prompt_tokens": 68,
+    "completion_tokens": 156,
+    "total_tokens": 224
+  },
+  "x_debug_info": {
+    "step": "completed",
+    "intent": "PRODUCT_QUERY",
+    "has_user_needs": true,
+    "has_products": true,
+    "timing": {
+      "instant_response_duration": 0.526,
+      "intent_classification_duration": 0.487,
+      "llm_generation_duration": 2.341,
+      "total_duration": 3.354
+    }
+  }
+}
+
+data: [DONE]
+```
+
+**示例**:
+```bash
 # 流式聊天
 curl -X POST "http://localhost:8000/api/chat/stream" \
   -H "Content-Type: application/json" \
-  -d '{"message": "iPhone 15多少钱？", "conversation_id": "user_123"}' \
+  -H "x-task-id: stream_task_789" \
+  -d '{"message": "iPhone 15多少钱？"}' \
   -N --no-buffer
 ```
 
@@ -179,6 +332,10 @@ curl -X GET "http://localhost:8000/api/conversations/user_123"
 
 # 清除对话历史
 curl -X DELETE "http://localhost:8000/api/conversations/user_123"
+
+# 通过x-task-id管理对话
+curl -X GET "http://localhost:8000/api/conversations/task_456"
+curl -X DELETE "http://localhost:8000/api/conversations/task_456"
 ```
 
 ### 调试接口
