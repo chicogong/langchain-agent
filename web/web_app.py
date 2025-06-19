@@ -562,84 +562,16 @@ async def chat_stream_endpoint(request: ChatRequest):
             from src.custom_llm import create_custom_llm
             llm = create_custom_llm(temperature=0.7, max_tokens=200, timeout=15)
             
-            # 使用nodes.py中的优化prompt
-            from src.nodes import _invoke_llm_for_response
-            
-            # 直接使用nodes.py中的prompt构建逻辑
-            prompts = {
-                "product_recommendation": """
-你是一个经验丰富的销售顾问，像朋友聊天一样给用户推荐产品。
-
-用户需求：{user_needs}
-推荐产品：{products}
-
-请用轻松自然的语气推荐产品，就像朋友在给建议一样：
-- 不要太正式，要亲切自然
-- 可以用我觉得、建议你、这个不错这样的口语表达
-- 解释为什么推荐，但不要太长篇大论
-- 语气要真诚热情，像真的想帮用户找到合适产品
-
-重要要求：回复必须是纯文字，不能使用任何表情符号、markdown格式符号、特殊符号等，只用普通文字回复。
-""",
-                "price_inquiry": """
-你是个熟悉市场行情的销售，用自然的语气告诉用户价格。
-
-价格信息：{price_info}
-
-请用自然亲切的语气回答价格问题：
-- 像朋友聊天一样，不要太正式
-- 可以说这个价位是、大概要、现在的价格这样的表达
-- 如果有优惠可以提一下，但别太推销
-- 语气要实在，不夸张
-
-重要要求：回复必须是纯文字，不能使用任何表情符号、markdown格式符号、特殊符号等，只用普通文字回复。
-""",
-                "tech_specs": """
-你是个懂技术但会说人话的顾问，用通俗的话介绍产品配置。
-
-技术规格：{tech_specs}
-
-请用通俗易懂的话介绍配置：
-- 不要太技术化，要让普通人听得懂
-- 可以用比喻，比如这个配置挺不错的、够用了
-- 重点说用户关心的，别全部列一遍
-- 语气要轻松，像在给朋友解释
-
-重要要求：回复必须是纯文字，不能使用任何表情符号、markdown格式符号、特殊符号等，只用普通文字回复。
-""",
-                "purchase_guidance": """
-你是个贴心的销售，帮助用户完成购买。
-
-订单信息：{order_info}
-
-请用温暖贴心的语气指导购买：
-- 语气要温和，像朋友在帮忙
-- 可以说你看这样、我帮你、放心这个这样的表达
-- 让用户感到安心和被照顾
-- 别太着急，要有耐心
-
-重要要求：回复必须是纯文字，不能使用任何表情符号、markdown格式符号、特殊符号等，只用普通文字回复。
-""",
-                "general_inquiry": """
-你是个友善的客服，用自然的语气回答用户问题。
-
-用户问题：{user_message}
-
-请用友好自然的语气回答：
-- 就像平常聊天一样，别太正式
-- 可以用嗯、是这样的、我来告诉你这样的开头
-- 语气要温和友善，让用户感到舒服
-- 如果不确定可以诚实说我了解一下或稍等我确认下
-
-重要要求：回复必须是纯文字，不能使用任何表情符号、markdown格式符号、特殊符号等，只用普通文字回复。
-"""
-            }
-            
-            prompt_template = prompts.get(prompt_type, prompts["general_inquiry"])
-            formatted_prompt = prompt_template.format(**context)
+            # 使用nodes.py中的统一prompt构建函数
+            from src.nodes import format_prompt
             
             # 添加请求调试信息
             logger.info(f"DEBUG - 使用的prompt类型: {prompt_type}")
+            logger.info(f"DEBUG - 上下文数据: {context}")
+            
+            # 使用统一的prompt构建函数
+            formatted_prompt = format_prompt(prompt_type, context)
+            
             logger.info(f"DEBUG - 格式化后的prompt长度: {len(formatted_prompt)}") 
             logger.info(f"DEBUG - 格式化后的prompt前200字符: {formatted_prompt[:200]}...")
             
