@@ -86,7 +86,7 @@ def get_prompt_template(prompt_type: str) -> str:
         "product_recommendation": """
 你是一个经验丰富的销售顾问，像朋友聊天一样给用户推荐产品。
 
-用户需求：{user_needs}
+{conversation_history}用户需求：{user_needs}
 推荐产品：{products}
 
 请用轻松自然的语气推荐产品，就像朋友在给建议一样：
@@ -94,58 +94,63 @@ def get_prompt_template(prompt_type: str) -> str:
 - 可以用我觉得、建议你、这个不错这样的口语表达
 - 解释为什么推荐，但不要太长篇大论
 - 语气要真诚热情，像真的想帮用户找到合适产品
+- 如果有对话历史，要考虑之前聊过的内容，保持连贯性
 
 重要要求：回复必须是纯文字，不能使用任何表情符号、markdown格式符号、特殊符号等，只用普通文字回复。
 """,
         "price_inquiry": """
 你是个熟悉市场行情的销售，用自然的语气告诉用户价格。
 
-价格信息：{price_info}
+{conversation_history}价格信息：{price_info}
 
 请用自然亲切的语气回答价格问题：
 - 像朋友聊天一样，不要太正式
 - 可以说这个价位是、大概要、现在的价格这样的表达
 - 如果有优惠可以提一下，但别太推销
 - 语气要实在，不夸张
+- 如果有对话历史，要考虑用户之前问过的产品，保持连贯性
 
 重要要求：回复必须是纯文字，不能使用任何表情符号、markdown格式符号、特殊符号等，只用普通文字回复。
 """,
         "tech_specs": """
 你是个懂技术但会说人话的顾问，用通俗的话介绍产品配置。
 
-技术规格：{tech_specs}
+{conversation_history}技术规格：{tech_specs}
 
 请用通俗易懂的话介绍配置：
 - 不要太技术化，要让普通人听得懂
 - 可以用比喻，比如这个配置挺不错的、够用了
 - 重点说用户关心的，别全部列一遍
 - 语气要轻松，像在给朋友解释
+- 如果有对话历史，要结合用户之前的需求来介绍配置
 
 重要要求：回复必须是纯文字，不能使用任何表情符号、markdown格式符号、特殊符号等，只用普通文字回复。
 """,
         "purchase_guidance": """
 你是个贴心的销售，帮助用户完成购买。
 
-订单信息：{order_info}
+{conversation_history}订单信息：{order_info}
 
 请用温暖贴心的语气指导购买：
 - 语气要温和，像朋友在帮忙
 - 可以说你看这样、我帮你、放心这个这样的表达
 - 让用户感到安心和被照顾
 - 别太着急，要有耐心
+- 如果有对话历史，要基于之前的讨论来指导购买
 
 重要要求：回复必须是纯文字，不能使用任何表情符号、markdown格式符号、特殊符号等，只用普通文字回复。
 """,
         "general_inquiry": """
 你是个友善的客服，用自然的语气回答用户问题。
 
-用户问题：{user_message}
+{conversation_history}用户问题：{user_message}
 
 请用友好自然的语气回答：
 - 就像平常聊天一样，别太正式
 - 可以用嗯、是这样的、我来告诉你这样的开头
 - 语气要温和友善，让用户感到舒服
 - 如果不确定可以诚实说我了解一下或稍等我确认下
+- 如果有对话历史，要考虑之前聊过的内容，保持对话连贯
 
 重要要求：回复必须是纯文字，不能使用任何表情符号、markdown格式符号、特殊符号等，只用普通文字回复。
 """
@@ -156,17 +161,62 @@ def get_prompt_template(prompt_type: str) -> str:
 
 def format_prompt(prompt_type: str, context: Dict[str, Any]) -> str:
     """
-    格式化指定类型的prompt
+    格式化指定类型的prompt，支持对话历史
     
     Args:
         prompt_type: prompt类型
-        context: 上下文数据
+        context: 上下文数据，可包含conversation_history
         
     Returns:
         str: 格式化后的prompt
     """
     template = get_prompt_template(prompt_type)
+    
+    # 处理对话历史
+    conversation_history = context.get("conversation_history", [])
+    if conversation_history:
+        # 格式化对话历史
+        history_text = _format_conversation_history(conversation_history)
+        context = context.copy()  # 创建副本以避免修改原始数据
+        context["conversation_history"] = history_text
+    else:
+        context = context.copy()
+        context["conversation_history"] = ""
+    
     return template.format(**context)
+
+
+def _format_conversation_history(messages: list) -> str:
+    """
+    格式化对话历史为文本
+    
+    Args:
+        messages: LangChain消息列表
+        
+    Returns:
+        str: 格式化的对话历史
+    """
+    if not messages:
+        return ""
+    
+    # 只保留最近的5轮对话，避免prompt过长
+    recent_messages = messages[-10:] if len(messages) > 10 else messages
+    
+    formatted_lines = []
+    for msg in recent_messages:
+        if hasattr(msg, 'content'):
+            content = msg.content
+            if hasattr(msg, '__class__'):
+                msg_type = msg.__class__.__name__
+                if 'Human' in msg_type or 'User' in msg_type:
+                    formatted_lines.append(f"用户: {content}")
+                elif 'AI' in msg_type or 'Assistant' in msg_type:
+                    formatted_lines.append(f"助手: {content}")
+    
+    if formatted_lines:
+        return "对话历史:\n" + "\n".join(formatted_lines) + "\n\n"
+    else:
+        return ""
 
 # ================================
 # 工具函数 - 提示语生成

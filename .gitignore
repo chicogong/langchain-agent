@@ -98,3 +98,21 @@ node_modules/
 # MacOS
 .AppleDouble
 .LSOverride
+
+# Project specific
+# Data directory - contains runtime data, conversation history, knowledge base
+data/
+
+# Test files
+test_*.html
+
+# Documentation files
+*_SUMMARY.md
+*_IMPLEMENTATION_*.md
+CHANGELOG.md
+CODING_STANDARDS.md
+*_GUIDE.md
+*_README.md
+
+# LangGraph API cache
+.langgraph_api/

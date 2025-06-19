@@ -251,7 +251,63 @@ class NeedsAnalysisResponse(BaseModel):
     details: Dict[str, Any] = {}
 
 # 存储对话历史
-conversations: Dict[str, List[Dict[str, Any]]] = {}
+conversations: Dict[str, List[Any]] = {}
+
+# 对话历史持久化文件路径
+CONVERSATION_HISTORY_FILE = "data/conversation_history.json"
+
+def save_conversations():
+    """保存对话历史到文件"""
+    try:
+        os.makedirs(os.path.dirname(CONVERSATION_HISTORY_FILE), exist_ok=True)
+        
+        # 转换LangChain消息为可序列化的格式
+        serializable_conversations = {}
+        for conv_id, messages in conversations.items():
+            serializable_messages = []
+            for msg in messages:
+                if hasattr(msg, 'content'):
+                    serializable_messages.append({
+                        "type": msg.__class__.__name__,
+                        "content": msg.content
+                    })
+            serializable_conversations[conv_id] = serializable_messages
+        
+        with open(CONVERSATION_HISTORY_FILE, 'w', encoding='utf-8') as f:
+            json.dump(serializable_conversations, f, ensure_ascii=False, indent=2)
+        
+        logger.info(f"💾 保存对话历史到文件: {CONVERSATION_HISTORY_FILE}")
+    except Exception as e:
+        logger.error(f"❌ 保存对话历史失败: {str(e)}")
+
+def load_conversations():
+    """从文件加载对话历史"""
+    try:
+        if os.path.exists(CONVERSATION_HISTORY_FILE):
+            with open(CONVERSATION_HISTORY_FILE, 'r', encoding='utf-8') as f:
+                serializable_conversations = json.load(f)
+            
+            # 转换回LangChain消息对象
+            for conv_id, messages in serializable_conversations.items():
+                langchain_messages = []
+                for msg_data in messages:
+                    if msg_data["type"] == "HumanMessage":
+                        langchain_messages.append(HumanMessage(content=msg_data["content"]))
+                    elif msg_data["type"] == "AIMessage":
+                        langchain_messages.append(AIMessage(content=msg_data["content"]))
+                conversations[conv_id] = langchain_messages
+            
+            total_conversations = len(conversations)
+            total_messages = sum(len(msgs) for msgs in conversations.values())
+            logger.info(f"📚 从文件加载对话历史: {total_conversations}个会话, {total_messages}条消息")
+        else:
+            logger.info(f"📝 对话历史文件不存在，将创建新文件: {CONVERSATION_HISTORY_FILE}")
+    except Exception as e:
+        logger.error(f"❌ 加载对话历史失败: {str(e)}")
+        conversations.clear()
+
+# 在应用启动时加载对话历史
+load_conversations()
 
 @app.get("/", response_class=HTMLResponse)
 async def get_frontend(request: Request):
@@ -278,9 +334,13 @@ async def process_chat_request(request: ChatRequest) -> Dict[str, Any]:
         conversations[conversation_id] = []
         logger.info(f"🆕 创建新会话: {conversation_id}")
     
-    # 创建初始状态
+    # 添加用户消息到历史
+    user_message = HumanMessage(content=message)
+    conversations[conversation_id].append(user_message)
+    
+    # 创建初始状态，包含完整对话历史
     initial_state = {
-        "messages": [HumanMessage(content=message)]
+        "messages": conversations[conversation_id].copy()
     }
     
     # 记录各个阶段的时间
@@ -314,13 +374,13 @@ async def process_chat_request(request: ChatRequest) -> Dict[str, Any]:
             assistant_message = "抱歉，我现在无法处理您的请求，请稍后再试。"
             logger.warning("⚠️ 未生成有效回复，使用默认消息")
         
-        # 保存对话历史
-        conversations[conversation_id].append({
-            "user": message,
-            "assistant": assistant_message,
-            "timestamp": asyncio.get_event_loop().time(),
-            "timing": timing_info
-        })
+        # 保存AI回复到对话历史
+        if assistant_message:
+            ai_message = AIMessage(content=assistant_message)
+            conversations[conversation_id].append(ai_message)
+            logger.info(f"💾 保存AI回复到对话历史 - 会话: {conversation_id}, 回复长度: {len(assistant_message)}字符")
+            # 持久化保存对话历史
+            save_conversations()
         
         # 准备调试信息
         debug_info = {
@@ -826,31 +886,37 @@ async def chat_stream_endpoint(request: ChatRequest):
             # 根据意图确定prompt类型和上下文
             intent = final_state.get("current_intent", "GENERAL_INQUIRY")
             prompt_type = "general_inquiry"  # 默认值
-            context = {"user_message": request.message}  # 默认上下文
+            
+            # 构建包含历史对话的上下文
+            conversation_history = conversations.get(request.conversation_id, [])
+            context = {
+                "user_message": request.message,
+                "conversation_history": conversation_history  # 添加历史对话
+            }
             
             if intent == "PRODUCT_QUERY":
                 prompt_type = "product_recommendation"
                 user_needs = final_state.get("user_needs")
                 products = final_state.get("recommended_products", [])
-                context = {"user_needs": user_needs, "products": products}
+                context.update({"user_needs": user_needs, "products": products})
             elif intent == "PRICE_INFO":
                 prompt_type = "price_inquiry"
                 price_info = final_state.get("price_info")
                 if price_info is None:
                     price_info = {"message": "价格信息暂时不可用"}
-                context = {"price_info": price_info}
+                context.update({"price_info": price_info})
             elif intent == "TECH_SPECS":
                 prompt_type = "tech_specs"
                 tech_specs = final_state.get("tech_specs", {})
                 if tech_specs is None:
                     tech_specs = {"message": "技术规格信息暂时不可用"}
-                context = {"tech_specs": tech_specs}
+                context.update({"tech_specs": tech_specs})
             elif intent == "PURCHASE_INTENT":
                 prompt_type = "purchase_guidance"
                 order_info = final_state.get("order_info", {})
                 if order_info is None:
                     order_info = {"message": "订单信息暂时不可用"}
-                context = {"order_info": order_info}
+                context.update({"order_info": order_info})
             
             # 使用优化的LLM调用（非流式但快速）
             from src.custom_llm import create_custom_llm
@@ -1009,6 +1075,15 @@ async def chat_stream_endpoint(request: ChatRequest):
             yield f"data: {json.dumps(final_chunk, ensure_ascii=False)}\n\n"
             yield "data: [DONE]\n\n"
             
+            # 保存AI回复到对话历史
+            if response_text and request.conversation_id in conversations:
+                from langchain_core.messages import AIMessage
+                ai_message = AIMessage(content=response_text)
+                conversations[request.conversation_id].append(ai_message)
+                logger.info(f"💾 保存AI回复到对话历史 - 会话: {request.conversation_id}, 回复长度: {len(response_text)}字符")
+                # 持久化保存对话历史
+                save_conversations()
+            
             # 记录流式响应汇总信息
             logger.info(f"✅ 流式响应完成汇总:")
             logger.info(f"   ├─ 总耗时: {total_duration:.3f}秒")
@@ -1017,6 +1092,7 @@ async def chat_stream_endpoint(request: ChatRequest):
             logger.info(f"   ├─ LLM生成耗时: {llm_duration:.3f}秒")
             logger.info(f"   ├─ 响应内容长度: {len(response_text)}字符")
             logger.info(f"   ├─ 用户意图: {intent}")
+            logger.info(f"   ├─ 对话历史长度: {len(conversations.get(request.conversation_id, []))}条消息")
             logger.info(f"   └─ 完整响应内容: {response_text}")
             logger.info(f"🔚 流式请求处理完成 - 会话: {request.conversation_id}")
             
@@ -1072,12 +1148,24 @@ async def get_conversation(conversation_id: str):
         logger.warning(f"⚠️ 会话不存在: {conversation_id}")
         raise HTTPException(status_code=404, detail="对话不存在")
     
+    # 转换LangChain消息为可序列化的格式
+    formatted_messages = []
+    for msg in conversations[conversation_id]:
+        if hasattr(msg, 'content'):
+            msg_type = "user" if 'Human' in msg.__class__.__name__ else "assistant"
+            formatted_messages.append({
+                "role": msg_type,
+                "content": msg.content,
+                "type": msg.__class__.__name__
+            })
+    
     conversation_data = {
         "conversation_id": conversation_id,
-        "messages": conversations[conversation_id]
+        "messages": formatted_messages,
+        "total_messages": len(formatted_messages)
     }
     
-    logger.info(f"📖 返回对话历史 - 消息数量: {len(conversations[conversation_id])}")
+    logger.info(f"📖 返回对话历史 - 消息数量: {len(formatted_messages)}")
     return conversation_data
 
 @app.delete("/api/conversations/{conversation_id}")
@@ -1089,6 +1177,8 @@ async def clear_conversation(conversation_id: str):
         message_count = len(conversations[conversation_id])
         del conversations[conversation_id]
         logger.info(f"✅ 已清除对话历史 - 删除了{message_count}条消息")
+        # 持久化保存更改
+        save_conversations()
     else:
         logger.info(f"ℹ️ 会话不存在，无需清除: {conversation_id}")
     
