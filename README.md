@@ -248,52 +248,432 @@ PORT=8000
 ```bash
 # 运行所有测试
 python -m pytest tests/
-
-# 交互式测试
-python tests/test_agent.py --interactive
-
-# 单个组件测试
-python tests/test_custom_llm.py
 ```
 
-### 测试覆盖
-- ✅ 核心节点功能测试
-- ✅ LLM集成测试
-- ✅ 状态管理测试
-- ✅ 数据库操作测试
+# 📡 API 接口文档
 
-## 📈 性能监控
+## 🎯 主要接口
 
-系统内置详细的性能监控：
+### 1. 聊天接口 (非流式)
+**用途**: 后台服务调用，获取完整响应
+**路径**: `POST /api/chat`
 
-- ⏱️ **节点执行时间** - 每个处理节点的耗时统计
-- 🧠 **LLM调用性能** - 首个token时间、总生成时间
-- 📊 **流式传输指标** - chunk数量、传输效率
-- 🔍 **调试信息** - 完整的处理流程追踪
+#### 请求格式
+```json
+{
+  "message": "用户消息内容",
+  "conversation_id": "会话ID (可选，默认default)",
+  "stream": false
+}
+```
 
-## 🔧 开发指南
+#### 响应格式
+```json
+{
+  "response": "助手回复内容",
+  "intent": "识别的用户意图",
+  "debug_info": {
+    "intent": "PRODUCT_QUERY",
+    "step": "completed",
+    "has_user_needs": true,
+    "has_products": false,
+    "has_price_info": false,
+    "has_tech_specs": false,
+    "has_order_info": false
+  },
+  "timing_info": {
+    "graph_execution": 2.56,
+    "total_duration": 2.561
+  }
+}
+```
 
-### 📝 代码规范
-- 使用类型提示 (Type Hints)
-- 详细的文档字符串
-- 统一的错误处理
-- 完整的日志记录
+#### Curl 示例
+```bash
+# 基础聊天
+curl -X POST "http://localhost:8000/api/chat" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "message": "我想买一台笔记本电脑",
+    "conversation_id": "user_123"
+  }'
 
-### 🏗️ 扩展开发
-1. **添加新的处理节点**
-   - 在 `src/nodes.py` 中实现新函数
-   - 更新 `src/sales_agent.py` 中的图定义
-   - 添加相应的测试
+# 价格查询
+curl -X POST "http://localhost:8000/api/chat" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "message": "iPhone 15 Pro多少钱？",
+    "conversation_id": "user_123"
+  }'
 
-2. **集成新的LLM服务**
-   - 修改 `src/custom_llm.py`
-   - 更新配置文件
-   - 测试兼容性
+# 技术规格查询
+curl -X POST "http://localhost:8000/api/chat" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "message": "MacBook Pro的详细配置是什么？",
+    "conversation_id": "user_123"
+  }'
+```
 
-3. **扩展数据源**
-   - 修改 `src/database.py`
-   - 添加新的数据模型
-   - 更新相关处理逻辑
+### 2. 流式聊天接口
+**用途**: 实时流式响应，适合前端交互
+**路径**: `POST /api/chat/stream`
+
+#### 请求格式
+```json
+{
+  "message": "用户消息内容",
+  "conversation_id": "会话ID (可选，默认default)"
+}
+```
+
+#### 响应格式 (Server-Sent Events)
+```javascript
+// 处理提示
+data: {"type": "processing_prompt", "data": {"prompt": "正在为您查询...", "timestamp": 1234567890}}
+
+// 调试信息
+data: {"type": "debug", "data": {"intent": "PRODUCT_QUERY", "debug_info": {...}, "timing_info": {...}}}
+
+// 内容块 (多个)
+data: {"type": "content", "data": {"content": "iPhone", "is_complete": false, "chunk_index": 1, "total_length": 6}}
+data: {"type": "content", "data": {"content": "有很多", "is_complete": false, "chunk_index": 2, "total_length": 9}}
+
+// 完成信号
+data: {"type": "complete", "data": {"full_response": "完整回复内容", "intent": "PRODUCT_QUERY", "timing_info": {...}}}
+data: [DONE]
+```
+
+#### Curl 示例
+```bash
+# 流式聊天 (实时输出)
+curl -X POST "http://localhost:8000/api/chat/stream" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "message": "iPhone有什么特点？",
+    "conversation_id": "stream_user_456"
+  }' \
+  -N --no-buffer
+
+# 流式产品推荐
+curl -X POST "http://localhost:8000/api/chat/stream" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "message": "推荐一款15000左右的笔记本电脑，主要用于编程",
+    "conversation_id": "stream_user_456"
+  }' \
+  -N --no-buffer
+```
+
+## 🔧 Debug 接口
+
+### 1. 意图分类测试
+**用途**: 测试用户消息的意图识别功能
+**路径**: `POST /api/debug/intent-classify`
+
+#### 请求格式
+```json
+{
+  "message": "用户消息内容",
+  "method": "auto"  // auto, llm, keywords
+}
+```
+
+#### 响应格式
+```json
+{
+  "intent": "PRODUCT_QUERY",
+  "confidence": 0.8,
+  "method_used": "llm",
+  "timing": 0.523,
+  "details": {
+    "message_length": 25,
+    "requested_method": "auto"
+  }
+}
+```
+
+#### Curl 示例
+```bash
+# 自动选择分类方法
+curl -X POST "http://localhost:8000/api/debug/intent-classify" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "message": "我想买一台MacBook Pro",
+    "method": "auto"
+  }'
+
+# 强制使用LLM分类
+curl -X POST "http://localhost:8000/api/debug/intent-classify" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "message": "iPhone 15多少钱？",
+    "method": "llm"
+  }'
+
+# 强制使用关键词分类
+curl -X POST "http://localhost:8000/api/debug/intent-classify" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "message": "价格 iPhone 15 Pro",
+    "method": "keywords"
+  }'
+```
+
+### 2. 提示语生成测试
+**用途**: 测试动态提示语生成功能
+**路径**: `POST /api/debug/generate-prompt`
+
+#### 请求格式
+```json
+{
+  "prompt_type": "general",  // general, product, price, tech_specs, purchase
+  "user_message": "用户消息内容 (可选)"
+}
+```
+
+#### 响应格式
+```json
+{
+  "prompt": "正在为您查询产品信息...",
+  "prompt_type": "product",
+  "timing": 0.234,
+  "fallback_used": false
+}
+```
+
+#### Curl 示例
+```bash
+# 通用提示语生成
+curl -X POST "http://localhost:8000/api/debug/generate-prompt" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "prompt_type": "general",
+    "user_message": "你好"
+  }'
+
+# 产品查询提示语
+curl -X POST "http://localhost:8000/api/debug/generate-prompt" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "prompt_type": "product",
+    "user_message": "我想买一台笔记本电脑"
+  }'
+
+# 价格查询提示语
+curl -X POST "http://localhost:8000/api/debug/generate-prompt" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "prompt_type": "price",
+    "user_message": "iPhone多少钱"
+  }'
+
+# 技术规格提示语
+curl -X POST "http://localhost:8000/api/debug/generate-prompt" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "prompt_type": "tech_specs",
+    "user_message": "MacBook Pro的配置"
+  }'
+```
+
+### 3. 需求分析测试
+**用途**: 测试用户需求提取功能
+**路径**: `POST /api/debug/analyze-needs`
+
+#### 请求格式
+```json
+{
+  "message": "用户消息内容"
+}
+```
+
+#### 响应格式
+```json
+{
+  "has_needs": true,
+  "user_needs": {
+    "product_type": "笔记本电脑",
+    "budget": "15000左右",
+    "usage": "编程开发",
+    "brand_preference": "无特定偏好"
+  },
+  "timing": 0.856,
+  "details": {
+    "message_length": 45,
+    "analysis_method": "llm_extraction"
+  }
+}
+```
+
+#### Curl 示例
+```bash
+# 简单需求分析
+curl -X POST "http://localhost:8000/api/debug/analyze-needs" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "message": "我想买一台笔记本电脑，预算15000，主要用于编程"
+  }'
+
+# 复杂需求分析
+curl -X POST "http://localhost:8000/api/debug/analyze-needs" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "message": "需要一台轻薄的笔记本，13-14寸，续航要好，主要办公用，预算1万以内，最好是苹果或者联想的"
+  }'
+
+# 无明确需求测试
+curl -X POST "http://localhost:8000/api/debug/analyze-needs" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "message": "你好，今天天气怎么样？"
+  }'
+```
+
+### 4. 系统状态检查
+**用途**: 检查系统各组件状态
+**路径**: `GET /api/debug/status`
+
+#### 响应格式
+```json
+{
+  "timestamp": 1234567890,
+  "system": {
+    "status": "running",
+    "uptime": "N/A",
+    "memory_usage": "N/A"
+  },
+  "components": {
+    "sales_agent": "available",
+    "custom_llm": "available",
+    "database": "simulated",
+    "web_interface": "running"
+  },
+  "conversations": {
+    "active_sessions": 3,
+    "total_messages": 25
+  },
+  "api_endpoints": {
+    "chat": "/api/chat",
+    "chat_stream": "/api/chat/stream",
+    "debug_intent": "/api/debug/intent-classify",
+    "debug_prompt": "/api/debug/generate-prompt",
+    "debug_needs": "/api/debug/analyze-needs",
+    "debug_status": "/api/debug/status"
+  }
+}
+```
+
+#### Curl 示例
+```bash
+# 系统状态检查
+curl -X GET "http://localhost:8000/api/debug/status"
+
+# 格式化输出
+curl -X GET "http://localhost:8000/api/debug/status" | jq .
+```
+
+## 🔍 其他接口
+
+### 健康检查
+```bash
+curl -X GET "http://localhost:8000/api/health"
+```
+
+### 获取对话历史
+```bash
+curl -X GET "http://localhost:8000/api/conversations/user_123"
+```
+
+### 清除对话历史
+```bash
+curl -X DELETE "http://localhost:8000/api/conversations/user_123"
+```
+
+### API文档 (Swagger UI)
+访问: http://localhost:8000/docs
+
+## 🎯 意图类型说明
+
+| 意图类型 | 说明 | 示例消息 |
+|---------|------|----------|
+| `PRODUCT_QUERY` | 产品推荐和查询 | "我想买一台笔记本电脑" |
+| `PRICE_INFO` | 价格查询 | "iPhone 15多少钱？" |
+| `TECH_SPECS` | 技术规格查询 | "MacBook Pro的配置是什么？" |
+| `PURCHASE_INTENT` | 购买意向和订单 | "我要买这台电脑" |
+| `GENERAL_INQUIRY` | 一般咨询和问候 | "你好"、"你能做什么？" |
+
+## 🚨 错误处理
+
+所有接口都遵循统一的错误响应格式：
+
+```json
+{
+  "detail": "错误描述信息"
+}
+```
+
+常见HTTP状态码：
+- `200`: 成功
+- `400`: 请求参数错误
+- `404`: 资源不存在
+- `500`: 服务器内部错误
+
+## 📊 性能监控
+
+每个接口都会返回详细的性能信息：
+- `timing`: 接口处理耗时
+- `timing_info`: 详细的各阶段耗时
+- 日志中包含完整的请求响应链路追踪
+
+## 🔒 安全说明
+
+- 生产环境建议配置CORS白名单
+- 建议添加API访问频率限制
+- 敏感信息不应在日志中明文记录
+
+## 🧪 接口测试
+
+### 自动化测试脚本
+
+项目提供了完整的API测试脚本，可以快速验证所有接口功能：
+
+```bash
+# 启动服务
+python web/web_app.py
+
+# 在另一个终端运行测试脚本
+./scripts/test_api.sh
+```
+
+测试脚本包含：
+- ✅ 主要聊天接口测试（产品查询、价格查询、技术规格）
+- ✅ Debug接口测试（意图分类、提示语生成、需求分析）
+- ✅ 系统状态和健康检查
+- ✅ 对话历史管理
+- ✅ 流式接口连接测试
+
+### 手动测试示例
+
+```bash
+# 1. 快速健康检查
+curl -X GET "http://localhost:8000/api/health"
+
+# 2. 测试意图分类
+curl -X POST "http://localhost:8000/api/debug/intent-classify" \
+  -H "Content-Type: application/json" \
+  -d '{"message": "我想买iPhone", "method": "auto"}'
+
+# 3. 测试需求分析
+curl -X POST "http://localhost:8000/api/debug/analyze-needs" \
+  -H "Content-Type: application/json" \
+  -d '{"message": "预算1万的游戏本推荐"}'
+
+# 4. 测试提示语生成
+curl -X POST "http://localhost:8000/api/debug/generate-prompt" \
+  -H "Content-Type: application/json" \
+  -d '{"prompt_type": "product", "user_message": "笔记本推荐"}'
+```
 
 ## 🤝 贡献指南
 

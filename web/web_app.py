@@ -171,6 +171,37 @@ class ChatResponse(BaseModel):
     debug_info: Dict[str, Any] = {}
     timing_info: Dict[str, float] = {}  # 新增时间信息
 
+# Debug接口相关模型
+class IntentClassifyRequest(BaseModel):
+    message: str
+    method: str = "auto"  # auto, llm, keywords
+
+class IntentClassifyResponse(BaseModel):
+    intent: str
+    confidence: float = 0.0
+    method_used: str
+    timing: float
+    details: Dict[str, Any] = {}
+
+class PromptGenerateRequest(BaseModel):
+    prompt_type: str = "general"  # general, product, price, tech_specs, purchase
+    user_message: str = ""
+
+class PromptGenerateResponse(BaseModel):
+    prompt: str
+    prompt_type: str
+    timing: float
+    fallback_used: bool = False
+
+class NeedsAnalysisRequest(BaseModel):
+    message: str
+
+class NeedsAnalysisResponse(BaseModel):
+    has_needs: bool
+    user_needs: Dict[str, Any] = {}
+    timing: float
+    details: Dict[str, Any] = {}
+
 # 存储对话历史
 conversations: Dict[str, List[Dict[str, Any]]] = {}
 
@@ -677,6 +708,240 @@ async def clear_conversation(conversation_id: str):
         logger.info(f"ℹ️ 会话不存在，无需清除: {conversation_id}")
     
     return {"message": "对话历史已清除"}
+
+# ================================
+# Debug API接口 - 用于调试和问题排查
+# ================================
+
+@app.post("/api/debug/intent-classify", response_model=IntentClassifyResponse)
+async def debug_intent_classify(request: IntentClassifyRequest):
+    """
+    Debug接口：意图分类测试
+    支持LLM分类、关键词分类或自动选择
+    """
+    start_time = time.time()
+    
+    logger.info(f"🔍 Debug意图分类请求 - 消息: {request.message[:50]}..., 方法: {request.method}")
+    
+    try:
+        from src.nodes import _classify_intent_with_llm, _classify_intent_with_keywords
+        
+        if request.method == "llm":
+            result = _classify_intent_with_llm(request.message)
+            if isinstance(result, tuple):
+                intent, llm_timing = result
+            else:
+                intent = result
+                llm_timing = 0
+            method_used = "llm"
+            confidence = 0.8  # LLM分类假设较高置信度
+        elif request.method == "keywords":
+            result = _classify_intent_with_keywords(request.message)
+            if isinstance(result, tuple):
+                intent, keyword_timing = result
+            else:
+                intent = result
+                keyword_timing = 0
+            method_used = "keywords"
+            confidence = 0.6  # 关键词分类假设中等置信度
+        else:  # auto
+            # 先尝试LLM，失败则使用关键词
+            try:
+                result = _classify_intent_with_llm(request.message)
+                if isinstance(result, tuple):
+                    intent, llm_timing = result
+                else:
+                    intent = result
+                    llm_timing = 0
+                method_used = "llm"
+                confidence = 0.8
+            except Exception as e:
+                logger.warning(f"LLM分类失败，使用关键词分类: {str(e)}")
+                result = _classify_intent_with_keywords(request.message)
+                if isinstance(result, tuple):
+                    intent, keyword_timing = result
+                else:
+                    intent = result
+                    keyword_timing = 0
+                method_used = "keywords_fallback"
+                confidence = 0.6
+        
+        timing = time.time() - start_time
+        
+        # 确保intent是字符串类型
+        intent_str = str(intent) if intent else "UNKNOWN"
+        
+        response = IntentClassifyResponse(
+            intent=intent_str,
+            confidence=confidence,
+            method_used=method_used,
+            timing=round(timing, 3),
+            details={
+                "message_length": len(request.message),
+                "requested_method": request.method
+            }
+        )
+        
+        logger.info(f"✅ Debug意图分类完成 - 意图: {intent_str}, 方法: {method_used}, 耗时: {timing:.3f}秒")
+        return response
+        
+    except Exception as e:
+        timing = time.time() - start_time
+        logger.error(f"❌ Debug意图分类失败 - 耗时: {timing:.3f}秒, 错误: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"意图分类失败: {str(e)}")
+
+@app.post("/api/debug/generate-prompt", response_model=PromptGenerateResponse)
+async def debug_generate_prompt(request: PromptGenerateRequest):
+    """
+    Debug接口：处理提示语生成测试
+    支持不同类型的提示语生成
+    """
+    start_time = time.time()
+    
+    logger.info(f"🎯 Debug提示语生成请求 - 类型: {request.prompt_type}, 消息: {request.user_message[:50]}...")
+    
+    try:
+        from src.nodes import generate_processing_prompt_with_llm
+        
+        fallback_used = False
+        try:
+            # 尝试LLM生成
+            prompt = generate_processing_prompt_with_llm(request.prompt_type, request.user_message)
+        except Exception as e:
+            logger.warning(f"LLM生成提示语失败，使用预设提示: {str(e)}")
+            # 使用预设提示语作为fallback
+            fallback_prompts = {
+                "general": "稍等哈",
+                "product": "查产品",
+                "price": "查价格",
+                "tech_specs": "查配置",
+                "purchase": "处理订单"
+            }
+            prompt = fallback_prompts.get(request.prompt_type, "处理中")
+            fallback_used = True
+        
+        timing = time.time() - start_time
+        
+        response = PromptGenerateResponse(
+            prompt=prompt,
+            prompt_type=request.prompt_type,
+            timing=round(timing, 3),
+            fallback_used=fallback_used
+        )
+        
+        logger.info(f"✅ Debug提示语生成完成 - 提示: '{prompt}', 耗时: {timing:.3f}秒, 使用fallback: {fallback_used}")
+        return response
+        
+    except Exception as e:
+        timing = time.time() - start_time
+        logger.error(f"❌ Debug提示语生成失败 - 耗时: {timing:.3f}秒, 错误: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"提示语生成失败: {str(e)}")
+
+@app.post("/api/debug/analyze-needs", response_model=NeedsAnalysisResponse)
+async def debug_analyze_needs(request: NeedsAnalysisRequest):
+    """
+    Debug接口：用户需求分析测试
+    分析用户消息中的具体需求
+    """
+    start_time = time.time()
+    
+    logger.info(f"📋 Debug需求分析请求 - 消息: {request.message[:50]}...")
+    
+    try:
+        from src.nodes import analyze_needs
+        from src.state import SalesAssistantState
+        from langchain_core.messages import HumanMessage
+        
+        # 构建临时状态进行分析
+        temp_state = SalesAssistantState(
+            messages=[HumanMessage(content=request.message)]
+        )
+        
+        # 执行需求分析
+        result = analyze_needs(temp_state)
+        
+        timing = time.time() - start_time
+        
+        # 处理user_needs，确保是字典类型
+        user_needs_dict = {}
+        if result.get("user_needs"):
+            user_needs = result["user_needs"]
+            if hasattr(user_needs, 'dict'):
+                # 如果是Pydantic模型，使用dict()方法
+                user_needs_dict = user_needs.dict()
+            elif hasattr(user_needs, '__dict__'):
+                # 如果是普通对象，使用__dict__
+                user_needs_dict = user_needs.__dict__
+            elif isinstance(user_needs, dict):
+                # 如果已经是字典
+                user_needs_dict = user_needs
+            else:
+                # 其他情况，尝试转换为字典
+                try:
+                    user_needs_dict = dict(user_needs)
+                except:
+                    user_needs_dict = {"raw_data": str(user_needs)}
+        
+        response = NeedsAnalysisResponse(
+            has_needs=bool(result.get("user_needs")),
+            user_needs=user_needs_dict,
+            timing=round(timing, 3),
+            details={
+                "message_length": len(request.message),
+                "analysis_method": "llm_extraction"
+            }
+        )
+        
+        logger.info(f"✅ Debug需求分析完成 - 有需求: {response.has_needs}, 耗时: {timing:.3f}秒")
+        return response
+        
+    except Exception as e:
+        timing = time.time() - start_time
+        logger.error(f"❌ Debug需求分析失败 - 耗时: {timing:.3f}秒, 错误: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"需求分析失败: {str(e)}")
+
+@app.get("/api/debug/status")
+async def debug_system_status():
+    """
+    Debug接口：系统状态检查
+    返回系统各组件的状态信息
+    """
+    logger.info("🔧 Debug系统状态检查请求")
+    
+    try:
+        status = {
+            "timestamp": time.time(),
+            "system": {
+                "status": "running",
+                "uptime": "N/A",  # 可以添加启动时间跟踪
+                "memory_usage": "N/A"  # 可以添加内存监控
+            },
+            "components": {
+                "sales_agent": "available",
+                "custom_llm": "available",
+                "database": "simulated",
+                "web_interface": "running"
+            },
+            "conversations": {
+                "active_sessions": len(conversations),
+                "total_messages": sum(len(conv) for conv in conversations.values())
+            },
+            "api_endpoints": {
+                "chat": "/api/chat",
+                "chat_stream": "/api/chat/stream",
+                "debug_intent": "/api/debug/intent-classify",
+                "debug_prompt": "/api/debug/generate-prompt",
+                "debug_needs": "/api/debug/analyze-needs",
+                "debug_status": "/api/debug/status"
+            }
+        }
+        
+        logger.info(f"✅ Debug系统状态检查完成 - 活跃会话: {status['conversations']['active_sessions']}")
+        return status
+        
+    except Exception as e:
+        logger.error(f"❌ Debug系统状态检查失败: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"系统状态检查失败: {str(e)}")
 
 if __name__ == "__main__":
     import uvicorn
