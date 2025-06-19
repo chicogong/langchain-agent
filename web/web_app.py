@@ -33,14 +33,19 @@ from langchain_core.messages import HumanMessage
 
 # 配置日志
 logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+    level=logging.DEBUG,  # 改为DEBUG级别以支持chunk日志
+    format='%(asctime)s - %(name)s - %(levelname)s - [%(filename)s:%(lineno)d] - %(message)s',  # 增加文件名和行号
     handlers=[
         logging.StreamHandler(),
         logging.FileHandler('logs/web_app.log', encoding='utf-8')
     ]
 )
 logger = logging.getLogger(__name__)
+
+# 设置特定模块的日志级别
+logging.getLogger("httpx").setLevel(logging.INFO)  # httpx请求日志保持INFO级别
+logging.getLogger("uvicorn").setLevel(logging.INFO)  # uvicorn日志保持INFO级别
+logging.getLogger("fastapi").setLevel(logging.INFO)  # FastAPI日志保持INFO级别
 
 # 确保日志目录存在
 os.makedirs('logs', exist_ok=True)
@@ -60,6 +65,95 @@ app.add_middleware(
     allow_methods=["*"],  # 允许所有HTTP方法
     allow_headers=["*"],  # 允许所有请求头
 )
+
+# 添加请求响应日志中间件
+@app.middleware("http")
+async def request_logging_middleware(request: Request, call_next):
+    """记录所有HTTP请求和响应的详细信息"""
+    start_time = time.time()
+    
+    # 记录请求信息
+    client_ip = request.client.host if request.client else "unknown"
+    user_agent = request.headers.get("user-agent", "unknown")
+    method = request.method
+    url = str(request.url)
+    path = request.url.path
+    query_params = dict(request.query_params)
+    
+    # 读取请求体（如果是POST请求）
+    request_body = None
+    if method in ["POST", "PUT", "PATCH"]:
+        try:
+            body = await request.body()
+            if body:
+                # 尝试解析JSON
+                try:
+                    request_body = json.loads(body.decode("utf-8"))
+                    # 对于聊天请求，截断消息内容避免日志过长
+                    if isinstance(request_body, dict) and "message" in request_body:
+                        msg = request_body["message"]
+                        if len(msg) > 100:
+                            request_body["message"] = f"{msg[:100]}...（截断，原长度：{len(msg)}字符）"
+                except json.JSONDecodeError:
+                    request_body = {"raw_body": body.decode("utf-8")[:200] + "..." if len(body) > 200 else body.decode("utf-8")}
+        except Exception as e:
+            request_body = {"error": f"读取请求体失败: {str(e)}"}
+    
+    # 记录请求开始
+    logger.info(f"🔽 HTTP请求开始 - {method} {path}")
+    logger.info(f"   ├─ 客户端IP: {client_ip}")
+    logger.info(f"   ├─ User-Agent: {user_agent}")
+    logger.info(f"   ├─ 完整URL: {url}")
+    if query_params:
+        logger.info(f"   ├─ 查询参数: {query_params}")
+    if request_body:
+        logger.info(f"   └─ 请求体: {json.dumps(request_body, ensure_ascii=False, indent=2)}")
+    
+    # 处理请求
+    try:
+        response = await call_next(request)
+        
+        # 记录处理时间
+        process_time = time.time() - start_time
+        
+        # 记录响应信息
+        status_code = response.status_code
+        content_type = response.headers.get("content-type", "unknown")
+        
+        # 对于非流式响应，尝试读取响应体
+        response_info = {
+            "status_code": status_code,
+            "content_type": content_type,
+            "process_time": round(process_time, 3)
+        }
+        
+        # 流式响应特殊处理
+        if content_type == "text/event-stream":
+            response_info["response_type"] = "streaming"
+            logger.info(f"🔼 HTTP响应完成 - {method} {path} - 状态码: {status_code}")
+            logger.info(f"   ├─ 响应类型: 流式响应 (Server-Sent Events)")
+            logger.info(f"   ├─ Content-Type: {content_type}")
+            logger.info(f"   └─ 处理耗时: {process_time:.3f}秒")
+        else:
+            # 非流式响应
+            logger.info(f"🔼 HTTP响应完成 - {method} {path} - 状态码: {status_code}")
+            logger.info(f"   ├─ Content-Type: {content_type}")
+            logger.info(f"   └─ 处理耗时: {process_time:.3f}秒")
+        
+        # 添加处理时间到响应头
+        response.headers["X-Process-Time"] = str(process_time)
+        
+        return response
+        
+    except Exception as e:
+        # 记录异常
+        process_time = time.time() - start_time
+        logger.error(f"💥 HTTP请求异常 - {method} {path}")
+        logger.error(f"   ├─ 异常类型: {type(e).__name__}")
+        logger.error(f"   ├─ 异常消息: {str(e)}")
+        logger.error(f"   └─ 处理耗时: {process_time:.3f}秒")
+        logger.error(f"📋 异常堆栈:\n{traceback.format_exc()}")
+        raise
 
 # 配置静态文件和模板
 app.mount("/static", StaticFiles(directory="web/static"), name="static")
@@ -167,8 +261,14 @@ async def process_chat_request(request: ChatRequest) -> Dict[str, Any]:
         total_duration = time.time() - start_time
         timing_info["total_duration"] = round(total_duration, 3)
         
-        logger.info(f"🎯 请求处理完成 - 意图: {debug_info['intent']}, 总耗时: {total_duration:.3f}秒")
-        logger.info(f"📤 助手回复长度: {len(assistant_message)}字符")
+        # 记录处理完成的详细信息
+        logger.info(f"🎯 非流式请求处理完成:")
+        logger.info(f"   ├─ 用户意图: {debug_info['intent']}")
+        logger.info(f"   ├─ 总耗时: {total_duration:.3f}秒")
+        logger.info(f"   ├─ 图执行耗时: {graph_duration:.3f}秒")
+        logger.info(f"   ├─ 回复长度: {len(assistant_message)}字符")
+        logger.info(f"   ├─ 调试信息: {json.dumps(debug_info, ensure_ascii=False)}")
+        logger.info(f"   └─ 助手回复内容: {assistant_message}")
         
         return {
             "response": assistant_message,
@@ -202,17 +302,38 @@ async def chat_endpoint(request: ChatRequest):
         )
         
         request_duration = time.time() - request_start
-        logger.info(f"✅ 非流式请求完成 - 总耗时: {request_duration:.3f}秒")
+        
+        # 记录非流式响应汇总
+        logger.info(f"✅ 非流式响应汇总:")
+        logger.info(f"   ├─ 会话ID: {request.conversation_id}")
+        logger.info(f"   ├─ 响应耗时: {request_duration:.3f}秒")
+        logger.info(f"   ├─ 响应状态: 成功")
+        logger.info(f"   ├─ 意图识别: {response_data.intent}")
+        logger.info(f"   ├─ 响应长度: {len(response_data.response)}字符")
+        logger.info(f"   ├─ 完整响应: {response_data.response}")
+        logger.info(f"   └─ 时间信息: {json.dumps(response_data.timing_info, ensure_ascii=False)}")
         
         return response_data
         
     except HTTPException as e:
         request_duration = time.time() - request_start
-        logger.error(f"❌ 非流式请求失败 - 耗时: {request_duration:.3f}秒, 错误: {e.detail}")
+        logger.error(f"❌ 非流式请求失败:")
+        logger.error(f"   ├─ 会话ID: {request.conversation_id}")
+        logger.error(f"   ├─ 请求耗时: {request_duration:.3f}秒")
+        logger.error(f"   ├─ HTTP状态码: {e.status_code}")
+        logger.error(f"   ├─ 错误详情: {e.detail}")
+        logger.error(f"   └─ 用户消息: {request.message}")
         raise e
     except Exception as e:
         request_duration = time.time() - request_start
-        logger.error(f"💥 非流式请求异常 - 耗时: {request_duration:.3f}秒, 错误: {str(e)}")
+        logger.error(f"💥 非流式请求异常:")
+        logger.error(f"   ├─ 会话ID: {request.conversation_id}")
+        logger.error(f"   ├─ 请求耗时: {request_duration:.3f}秒")
+        logger.error(f"   ├─ 异常类型: {type(e).__name__}")
+        logger.error(f"   ├─ 异常消息: {str(e)}")
+        logger.error(f"   ├─ 用户消息: {request.message}")
+        logger.error(f"   └─ 堆栈信息:")
+        logger.error(f"      {traceback.format_exc()}")
         raise HTTPException(
             status_code=500, 
             detail=f"处理请求时发生错误: {str(e)}"
@@ -423,7 +544,7 @@ async def chat_stream_endpoint(request: ChatRequest):
                     chunk_json = json.dumps(chunk_data, ensure_ascii=False)
                     sse_chunk = f"data: {chunk_json}\n\n"
                     
-                    logger.info(f"📦 发送真实chunk #{chunk_count} - 内容: '{content_chunk}', 累计长度: {len(response_text)}字符")
+                    logger.debug(f"📦 发送真实chunk #{chunk_count} - 内容: '{content_chunk}', 累计长度: {len(response_text)}字符")
                     
                     yield sse_chunk
                 
@@ -478,18 +599,27 @@ async def chat_stream_endpoint(request: ChatRequest):
             yield f"data: {json.dumps(completion_data, ensure_ascii=False)}\n\n"
             yield "data: [DONE]\n\n"
             
-            logger.info(f"✅ 真正流式请求完成 - 总耗时: {total_duration:.3f}秒, 共{chunk_count}个chunks")
+            # 记录流式响应汇总信息
+            logger.info(f"✅ 流式响应完成汇总:")
+            logger.info(f"   ├─ 总耗时: {total_duration:.3f}秒")
+            logger.info(f"   ├─ Chunk数量: {chunk_count}个")
+            logger.info(f"   ├─ 首个chunk耗时: {first_chunk_time:.3f}秒")
+            logger.info(f"   ├─ LLM生成耗时: {llm_duration:.3f}秒")
+            logger.info(f"   ├─ 响应内容长度: {len(response_text)}字符")
+            logger.info(f"   ├─ 用户意图: {intent}")
+            logger.info(f"   └─ 完整响应内容: {response_text}")
+            logger.info(f"🔚 流式请求处理完成 - 会话: {request.conversation_id}")
             
         except Exception as e:
             error_duration = time.time() - request_start
-            logger.error(f"💥 流式请求异常 - 耗时: {error_duration:.3f}秒, 错误: {str(e)}")
-            logger.error(f"📋 详细错误信息:")
-            logger.error(f"   - 异常类型: {type(e).__name__}")
-            logger.error(f"   - 异常消息: {str(e)}")
-            logger.error(f"   - 请求消息: {request.message}")
-            logger.error(f"   - 会话ID: {request.conversation_id}")
-            logger.error(f"🔍 完整堆栈信息:")
-            logger.error(traceback.format_exc())
+            logger.error(f"💥 流式请求异常:")
+            logger.error(f"   ├─ 会话ID: {request.conversation_id}")
+            logger.error(f"   ├─ 请求耗时: {error_duration:.3f}秒")
+            logger.error(f"   ├─ 异常类型: {type(e).__name__}")
+            logger.error(f"   ├─ 异常消息: {str(e)}")
+            logger.error(f"   ├─ 用户消息: {request.message}")
+            logger.error(f"   └─ 完整堆栈信息:")
+            logger.error(f"      {traceback.format_exc()}")
             
             error_data = {
                 "type": "error",
