@@ -264,6 +264,8 @@ async function sendMessageStream(messageText) {
         let debugInfo = null;
         let timingInfo = null;
         let buffer = '';
+        let isFirstContentChunk = true;
+        let processingPrompt = '';
         
         try {
             while (true) {
@@ -284,60 +286,75 @@ async function sendMessageStream(messageText) {
                         const dataStr = line.slice(6);
                         
                         if (dataStr === '[DONE]') {
-                            // 流式输出完成，不在这里添加调试信息，避免重复
+                            // 流式输出完成
                             return;
                         }
                         
                         try {
                             const data = JSON.parse(dataStr);
                             
-                            if (data.type === 'debug') {
-                                debugInfo = data.data.debug_info;
-                                timingInfo = data.data.timing_info;
-                                updateFlowProgress(debugInfo);
+                            // 检查是否是OpenAI兼容格式
+                            if (data.object === 'chat.completion.chunk' && data.choices) {
+                                const choice = data.choices[0];
+                                const delta = choice.delta;
                                 
-                            } else if (data.type === 'processing_prompt') {
-                                // 立即显示处理提示语，并保存它
-                                const processingPrompt = data.data.prompt;
-                                updateStreamingMessage(streamingDiv, processingPrompt, false);
-                                // 保存处理提示语，后续内容会追加在它后面
-                                streamingDiv.dataset.processingPrompt = processingPrompt;
-                                streamingDiv.dataset.isProcessingPrompt = 'true';
-                                
-                            } else if (data.type === 'content') {
-                                // 如果有处理提示语，保持它并追加新内容
-                                if (streamingDiv.dataset.isProcessingPrompt === 'true') {
-                                    const processingPrompt = streamingDiv.dataset.processingPrompt || '';
-                                    fullContent += data.data.content;
-                                    // 显示: 处理提示语 + 换行 + 真正的内容
-                                    const displayContent = processingPrompt + '\n\n' + fullContent;
-                                    updateStreamingMessage(streamingDiv, displayContent, false);
-                                } else {
-                                    fullContent += data.data.content;
-                                    updateStreamingMessage(streamingDiv, fullContent, false);
+                                if (delta.content) {
+                                    const content = delta.content;
+                                    
+                                    // 检查是否是即时响应语（通过system_fingerprint判断）
+                                    if (data.system_fingerprint && data.system_fingerprint.startsWith('sales-') && isFirstContentChunk) {
+                                        // 这是即时响应语
+                                        processingPrompt = content;
+                                        updateStreamingMessage(streamingDiv, processingPrompt, false);
+                                        streamingDiv.dataset.processingPrompt = processingPrompt;
+                                        streamingDiv.dataset.isProcessingPrompt = 'true';
+                                        console.log('📤 收到即时响应语:', processingPrompt);
+                                    } else {
+                                        // 这是正常的内容流
+                                        fullContent += content;
+                                        
+                                        // 如果有处理提示语，保持它并追加新内容
+                                        if (streamingDiv.dataset.isProcessingPrompt === 'true') {
+                                            const savedPrompt = streamingDiv.dataset.processingPrompt || '';
+                                            const displayContent = savedPrompt + '\n\n' + fullContent;
+                                            updateStreamingMessage(streamingDiv, displayContent, false);
+                                        } else {
+                                            updateStreamingMessage(streamingDiv, fullContent, false);
+                                        }
+                                    }
+                                    
+                                    isFirstContentChunk = false;
                                 }
                                 
-                            } else if (data.type === 'complete') {
-                                const fullResponse = data.data.full_response;
-                                debugInfo = data.data.debug_info;
-                                timingInfo = data.data.timing_info;
-                                
-                                // 如果有处理提示语，保持它在最终显示中
-                                let finalContent = fullResponse;
-                                if (streamingDiv.dataset.processingPrompt) {
-                                    finalContent = streamingDiv.dataset.processingPrompt + '\n\n' + fullResponse;
+                                // 检查是否完成
+                                if (choice.finish_reason === 'stop') {
+                                    // 提取调试信息
+                                    if (data.x_debug_info) {
+                                        debugInfo = {
+                                            intent: data.x_debug_info.intent,
+                                            processing_method: data.x_debug_info.processing_method
+                                        };
+                                        timingInfo = data.x_debug_info.timing;
+                                    }
+                                    
+                                    // 最终显示
+                                    let finalContent = fullContent;
+                                    if (streamingDiv.dataset.processingPrompt) {
+                                        finalContent = streamingDiv.dataset.processingPrompt + '\n\n' + fullContent;
+                                    }
+                                    
+                                    // 添加调试和性能信息
+                                    updateStreamingMessage(streamingDiv, finalContent, true, debugInfo, timingInfo);
+                                    updateFlowProgress(debugInfo);
+                                    
+                                    console.log('✅ 流式响应完成');
+                                    console.log('📊 调试信息:', debugInfo);
+                                    console.log('⏱️ 性能信息:', timingInfo);
                                 }
-                                
-                                // 只在complete事件时添加调试和性能信息
-                                updateStreamingMessage(streamingDiv, finalContent, true, debugInfo, timingInfo);
-                                updateFlowProgress(debugInfo);
-                                
-                            } else if (data.type === 'error') {
-                                updateStreamingMessage(streamingDiv, `错误: ${data.data.error}`, true);
                             }
                             
                         } catch (e) {
-                            console.error('解析SSE数据失败:', e);
+                            console.error('解析SSE数据失败:', e, '原始数据:', dataStr);
                         }
                     }
                 }

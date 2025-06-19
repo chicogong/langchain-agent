@@ -420,10 +420,14 @@ async def chat_endpoint(request: ChatRequest):
 
 @app.post("/api/chat/stream")
 async def chat_stream_endpoint(request: ChatRequest):
-    """流式聊天API接口 - 真正的LLM流式调用"""
+    """流式聊天API接口 - 使用标准OpenAI兼容协议"""
     request_start = time.time()
     
     logger.info(f"🌊 收到流式聊天请求 - 会话: {request.conversation_id}")
+    
+    # 生成唯一的请求ID
+    import uuid
+    request_id = str(uuid.uuid4()).replace("-", "")[:24]
     
     async def generate_stream():
         try:
@@ -453,11 +457,11 @@ async def chat_stream_endpoint(request: ChatRequest):
             # 检查是否需要显示即时响应语
             try:
                 from src.nodes import should_show_instant_response, get_instant_response, _classify_intent_with_llm
-                user_message = request.message
+                user_message_text = request.message
                 
                 # 尝试使用LLM进行意图预判断
                 try:
-                    intent_preview = _classify_intent_with_llm(user_message)
+                    intent_preview = _classify_intent_with_llm(user_message_text)
                     if isinstance(intent_preview, tuple):
                         intent_preview = intent_preview[0]
                     logger.info(f"🔍 即时响应语LLM意图预判断: {intent_preview}")
@@ -465,7 +469,7 @@ async def chat_stream_endpoint(request: ChatRequest):
                     logger.warning(f"⚠️ 即时响应语LLM预判断失败，使用关键词: {str(llm_error)}")
                     # fallback到完整的关键词匹配函数
                     from src.nodes import _classify_intent_with_keywords
-                    result = _classify_intent_with_keywords(user_message)
+                    result = _classify_intent_with_keywords(user_message_text)
                     if isinstance(result, tuple):
                         intent_preview, _ = result
                     else:
@@ -474,11 +478,11 @@ async def chat_stream_endpoint(request: ChatRequest):
                     intent_preview = str(intent_preview) if intent_preview else "GENERAL_INQUIRY"
                     logger.info(f"🔤 即时响应语关键词预判断: {intent_preview}")
                 
-                if should_show_instant_response(intent_preview, user_message):
+                if should_show_instant_response(intent_preview, user_message_text):
                     # 尝试生成个性化的即时响应语
                     try:
                         from src.nodes import generate_instant_response_with_llm
-                        instant_response = generate_instant_response_with_llm(intent_preview, user_message)
+                        instant_response = generate_instant_response_with_llm(intent_preview, user_message_text)
                         logger.info(f"🎯 生成个性化即时响应语: {instant_response}")
                     except Exception as gen_error:
                         logger.warning(f"⚠️ 个性化即时响应语生成失败，使用预设: {str(gen_error)}")
@@ -486,16 +490,24 @@ async def chat_stream_endpoint(request: ChatRequest):
                     
                     instant_response_duration = time.time() - pre_graph_start
                     
-                    # 发送即时响应语
-                    prompt_data = {
-                        "type": "processing_prompt",
-                        "data": {
-                            "prompt": instant_response,
-                            "timestamp": time.time(),
-                            "intent_preview": intent_preview
-                        }
+                    # 发送即时响应语 - OpenAI格式
+                    instant_chunk = {
+                        "id": f"chatcmpl-{request_id}",
+                        "object": "chat.completion.chunk",
+                        "created": int(time.time()),
+                        "model": "sales-assistant",
+                        "choices": [{
+                            "index": 0,
+                            "delta": {
+                                "content": instant_response,
+                                "role": "assistant"
+                            },
+                            "finish_reason": None
+                        }],
+                        "usage": None,
+                        "system_fingerprint": f"sales-{intent_preview.lower()}"
                     }
-                    yield f"data: {json.dumps(prompt_data, ensure_ascii=False)}\n\n"
+                    yield f"data: {json.dumps(instant_chunk, ensure_ascii=False)}\n\n"
                     logger.info(f"📤 发送即时响应语: {instant_response}")
                     
             except Exception as e:
@@ -570,35 +582,12 @@ async def chat_stream_endpoint(request: ChatRequest):
                 pre_llm_duration = time.time() - pre_graph_start
                 logger.info(f"⏱️ 销售助手流程耗时: {pre_llm_duration:.3f}秒")
             
-            # 发送调试信息
-            intent = final_state.get("current_intent", "GENERAL_INQUIRY")
-            debug_data = {
-                "type": "debug",
-                "data": {
-                    "intent": intent,
-                    "current_step": final_state.get("current_step", "completed"),
-                    "debug_info": {
-                        "has_user_needs": bool(final_state.get("user_needs")),
-                        "has_products": bool(final_state.get("recommended_products")),
-                        "has_price_info": bool(final_state.get("price_info")),
-                        "has_tech_specs": bool(final_state.get("tech_specs")),
-                        "has_order_info": bool(final_state.get("order_info")),
-                        "processing_method": "llm_generated_prompt"
-                    },
-                    "timing_info": {
-                        **final_state.get("timing_info", {}),
-                        "instant_response_duration": round(instant_response_duration, 3),
-                        "pre_llm_duration": round(pre_llm_duration, 3)
-                    }
-                }
-            }
-            yield f"data: {json.dumps(debug_data, ensure_ascii=False)}\n\n"
-            
             # 开始LLM生成
             llm_start = time.time()
             logger.info("🧠 开始LLM回复生成")
             
             # 根据意图确定prompt类型和上下文
+            intent = final_state.get("current_intent", "GENERAL_INQUIRY")
             prompt_type = "general_inquiry"  # 默认值
             context = {"user_message": request.message}  # 默认上下文
             
@@ -643,16 +632,6 @@ async def chat_stream_endpoint(request: ChatRequest):
             logger.info(f"DEBUG - 格式化后的prompt长度: {len(formatted_prompt)}") 
             logger.info(f"DEBUG - 格式化后的prompt前200字符: {formatted_prompt[:200]}...")
             
-            # 发送请求信息到日志
-            request_data = {
-                "model": llm.model,
-                "messages": [{"role": "user", "content": formatted_prompt}],
-                "temperature": llm.temperature,
-                "max_tokens": llm.max_tokens,
-                "stream": True
-            }
-            logger.info(f"DEBUG - 发送给LLM的请求数据: {json.dumps(request_data, ensure_ascii=False, indent=2)}")
-            
             logger.info(f"DEBUG - 开始真正的流式调用，prompt长度: {len(formatted_prompt)}")
             try:
                 # 使用真正的流式调用
@@ -660,6 +639,23 @@ async def chat_stream_endpoint(request: ChatRequest):
                 first_chunk_time = None
                 first_chunk_sent = False
                 response_text = ""
+                prompt_tokens = len(formatted_prompt.split())  # 粗略估计token数
+                
+                # 如果有即时响应语，先发送一个换行分隔符
+                if instant_response:
+                    separator_chunk = {
+                        "id": f"chatcmpl-{request_id}",
+                        "object": "chat.completion.chunk", 
+                        "created": int(time.time()),
+                        "model": "sales-assistant",
+                        "choices": [{
+                            "index": 0,
+                            "delta": {"content": "\n\n"},
+                            "finish_reason": None
+                        }],
+                        "usage": None
+                    }
+                    yield f"data: {json.dumps(separator_chunk, ensure_ascii=False)}\n\n"
                 
                 # 调用自定义LLM的流式生成器
                 async for content_chunk in llm.astream(formatted_prompt):
@@ -672,14 +668,21 @@ async def chat_stream_endpoint(request: ChatRequest):
                         first_chunk_sent = True
                         logger.info(f"🎉 真正的首个chunk到达! - 耗时: {first_chunk_time:.3f}秒, 内容: '{content_chunk}'")
                     
-                    # 发送chunk数据
+                    # 发送OpenAI格式的chunk数据
                     chunk_data = {
-                        "type": "content",
-                        "data": {
-                            "content": content_chunk,
-                            "is_complete": False,  # 流式过程中都不是完成状态
-                            "chunk_index": chunk_count,
-                            "total_length": len(response_text)
+                        "id": f"chatcmpl-{request_id}",
+                        "object": "chat.completion.chunk",
+                        "created": int(time.time()),
+                        "model": "sales-assistant",
+                        "choices": [{
+                            "index": 0,
+                            "delta": {"content": content_chunk},
+                            "finish_reason": None
+                        }],
+                        "usage": {
+                            "prompt_tokens": prompt_tokens,
+                            "completion_tokens": chunk_count,
+                            "total_tokens": prompt_tokens + chunk_count
                         }
                     }
                     
@@ -704,16 +707,24 @@ async def chat_stream_endpoint(request: ChatRequest):
                 logger.error(f"🔍 完整堆栈信息:")
                 logger.error(traceback.format_exc())
                 error_response = "抱歉，处理您的请求时出现了问题，请稍后重试。"
-                chunk_data = {
-                    "type": "content",
-                    "data": {
-                        "content": error_response,
-                        "is_complete": True,
-                        "chunk_index": 1,
-                        "total_length": len(error_response)
+                
+                error_chunk = {
+                    "id": f"chatcmpl-{request_id}",
+                    "object": "chat.completion.chunk",
+                    "created": int(time.time()),
+                    "model": "sales-assistant",
+                    "choices": [{
+                        "index": 0,
+                        "delta": {"content": error_response},
+                        "finish_reason": "stop"
+                    }],
+                    "usage": {
+                        "prompt_tokens": prompt_tokens,
+                        "completion_tokens": 1,
+                        "total_tokens": prompt_tokens + 1
                     }
                 }
-                yield f"data: {json.dumps(chunk_data, ensure_ascii=False)}\n\n"
+                yield f"data: {json.dumps(error_chunk, ensure_ascii=False)}\n\n"
                 response_text = error_response
                 llm_duration = time.time() - llm_start
                 first_chunk_time = llm_duration
@@ -723,14 +734,28 @@ async def chat_stream_endpoint(request: ChatRequest):
             
             logger.info(f"🧠 LLM流式调用完成 - LLM耗时: {llm_duration:.3f}秒, 首个chunk耗时: {first_chunk_time:.3f}秒")
             
-            # 发送完成信号
-            completion_data = {
-                "type": "complete",
-                "data": {
-                    "full_response": response_text,
+            # 发送完成信号 - OpenAI格式
+            final_chunk = {
+                "id": f"chatcmpl-{request_id}",
+                "object": "chat.completion.chunk",
+                "created": int(time.time()),
+                "model": "sales-assistant",
+                "choices": [{
+                    "index": 0,
+                    "delta": {},
+                    "finish_reason": "stop"
+                }],
+                "usage": {
+                    "prompt_tokens": prompt_tokens,
+                    "completion_tokens": chunk_count,
+                    "total_tokens": prompt_tokens + chunk_count
+                },
+                "system_fingerprint": f"sales-{intent.lower()}",
+                # 添加自定义的调试信息到系统指纹中
+                "x_debug_info": {
                     "intent": intent,
-                    "debug_info": debug_data["data"]["debug_info"],
-                    "timing_info": {
+                    "processing_method": "fast_mode" if ENABLE_FAST_MODE else "full_graph",
+                    "timing": {
                         "pre_llm_duration": round(pre_llm_duration, 3),
                         "llm_duration": round(llm_duration, 3),
                         "first_chunk_time": round(first_chunk_time, 3) if first_chunk_time else None,
@@ -739,7 +764,7 @@ async def chat_stream_endpoint(request: ChatRequest):
                     }
                 }
             }
-            yield f"data: {json.dumps(completion_data, ensure_ascii=False)}\n\n"
+            yield f"data: {json.dumps(final_chunk, ensure_ascii=False)}\n\n"
             yield "data: [DONE]\n\n"
             
             # 记录流式响应汇总信息
@@ -764,13 +789,19 @@ async def chat_stream_endpoint(request: ChatRequest):
             logger.error(f"   └─ 完整堆栈信息:")
             logger.error(f"      {traceback.format_exc()}")
             
-            error_data = {
-                "type": "error",
-                "data": {
-                    "error": f"处理请求时发生错误: {str(e)}"
-                }
+            error_chunk = {
+                "id": f"chatcmpl-{request_id}",
+                "object": "chat.completion.chunk",
+                "created": int(time.time()),
+                "model": "sales-assistant",
+                "choices": [{
+                    "index": 0,
+                    "delta": {"content": f"处理请求时发生错误: {str(e)}"},
+                    "finish_reason": "stop"
+                }],
+                "usage": None
             }
-            yield f"data: {json.dumps(error_data, ensure_ascii=False)}\n\n"
+            yield f"data: {json.dumps(error_chunk, ensure_ascii=False)}\n\n"
             yield "data: [DONE]\n\n"
     
     return StreamingResponse(
