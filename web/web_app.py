@@ -463,14 +463,15 @@ async def chat_stream_endpoint(request: ChatRequest):
                     logger.info(f"🔍 即时响应语LLM意图预判断: {intent_preview}")
                 except Exception as llm_error:
                     logger.warning(f"⚠️ 即时响应语LLM预判断失败，使用关键词: {str(llm_error)}")
-                    # fallback到简单的关键词预判断
-                    intent_preview = "GENERAL_INQUIRY"
-                    if any(word in user_message.lower() for word in ['推荐', '买', '购买', '选择']):
-                        intent_preview = "PRODUCT_QUERY"
-                    elif any(word in user_message.lower() for word in ['价格', '多少钱', '费用']):
-                        intent_preview = "PRICE_INFO"
-                    elif any(word in user_message.lower() for word in ['配置', '参数', '规格']):
-                        intent_preview = "TECH_SPECS"
+                    # fallback到完整的关键词匹配函数
+                    from src.nodes import _classify_intent_with_keywords
+                    result = _classify_intent_with_keywords(user_message)
+                    if isinstance(result, tuple):
+                        intent_preview, _ = result
+                    else:
+                        intent_preview = result
+                    # 确保intent_preview是字符串类型
+                    intent_preview = str(intent_preview) if intent_preview else "GENERAL_INQUIRY"
                     logger.info(f"🔤 即时响应语关键词预判断: {intent_preview}")
                 
                 if should_show_instant_response(intent_preview, user_message):
@@ -521,18 +522,17 @@ async def chat_stream_endpoint(request: ChatRequest):
                     logger.info(f"🧠 快速模式LLM意图识别完成 - 意图: {intent}, 耗时: {intent_duration:.3f}秒")
                 except Exception as llm_error:
                     logger.warning(f"⚠️ LLM意图识别失败，使用关键词fallback: {str(llm_error)}")
-                    # fallback到关键词匹配
-                    user_message = request.message.lower()
-                    if any(word in user_message for word in ['推荐', '买', '购买', '选择', '要', '想要']):
-                        intent = "PRODUCT_QUERY"
-                    elif any(word in user_message for word in ['价格', '多少钱', '费用', '成本', '便宜', '贵']):
-                        intent = "PRICE_INFO"
-                    elif any(word in user_message for word in ['配置', '参数', '规格', '性能', '处理器']):
-                        intent = "TECH_SPECS"
-                    elif any(word in user_message for word in ['购买', '下单', '买']):
-                        intent = "PURCHASE_INTENT"
+                    # fallback到完整的关键词匹配函数
+                    from src.nodes import _classify_intent_with_keywords
+                    result = _classify_intent_with_keywords(request.message)
+                    if isinstance(result, tuple):
+                        intent, keyword_duration = result
+                        intent_duration = keyword_duration  # 使用关键词匹配的时间
                     else:
-                        intent = "GENERAL_INQUIRY"
+                        intent = result
+                        intent_duration = 0
+                    # 确保intent是字符串类型
+                    intent = str(intent) if intent else "GENERAL_INQUIRY"
                     logger.info(f"🔤 使用关键词匹配意图: {intent}")
                 
                 # 构造简化的final_state
