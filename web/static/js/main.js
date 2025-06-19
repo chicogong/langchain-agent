@@ -192,42 +192,118 @@ function hideTypingIndicator() {
     }
 }
 
-// 更新流程面板中的步骤状态
+// 处理实时调试信息
+function handleRealtimeDebugInfo(debugInfo) {
+    if (!debugInfo) return;
+    
+    console.log('📊 收到实时调试信息:', debugInfo);
+    
+    // 根据不同的步骤更新UI
+    switch (debugInfo.step) {
+        case 'input_received':
+            updateFlowStep('step-input', true);
+            break;
+            
+        case 'instant_response_started':
+            updateFlowStep('step-analyze', true);
+            updateStepInfo('step-analyze', `开始生成即时响应语 (${debugInfo.intent})`);
+            break;
+            
+        case 'instant_response_completed':
+            // 显示即时响应语生成结果和耗时
+            const instantInfo = `即时响应语: "${debugInfo.instant_response}" (${debugInfo.method}, ${debugInfo.timing?.instant_llm_duration || 0}ms)`;
+            updateStepInfo('step-analyze', instantInfo);
+            break;
+            
+        case 'intent_classification_started':
+            updateFlowStep('step-classify', true);
+            updateStepInfo('step-classify', '开始LLM意图识别...');
+            break;
+            
+        case 'intent_fallback_started':
+            updateStepInfo('step-classify', 'LLM失败，使用关键词匹配...');
+            break;
+            
+        case 'intent_classified':
+            // 显示意图识别结果和耗时
+            const llmDuration = debugInfo.timing?.intent_llm_duration;
+            const keywordDuration = debugInfo.timing?.intent_keyword_duration;
+            const duration = llmDuration || keywordDuration || 0;
+            const intentInfo = `${debugInfo.intent} (${debugInfo.method}, ${duration}ms)`;
+            updateStepInfo('step-classify', intentInfo);
+            break;
+            
+        case 'processing_completed':
+            updateFlowStep('step-route', true);
+            
+            if (debugInfo.processing_method === 'full_graph') {
+                // 完整模式显示数据库查询步骤
+                if (debugInfo.has_products || debugInfo.has_price_info || debugInfo.has_tech_specs || debugInfo.has_order_info) {
+                    setTimeout(() => updateFlowStep('step-database', true), 100);
+                }
+            }
+            
+            // 显示处理耗时
+            const processingInfo = `${debugInfo.processing_method === 'fast_mode' ? '快速模式' : '完整模式'} (${debugInfo.timing?.pre_llm_duration || 0}ms)`;
+            updateStepInfo('step-route', processingInfo);
+            break;
+            
+        case 'llm_generation_started':
+            updateFlowStep('step-generate', true);
+            updateStepInfo('step-generate', '开始生成AI回复...');
+            break;
+    }
+}
+
+// 更新步骤信息显示
+function updateStepInfo(stepId, info) {
+    const stepEl = document.getElementById(stepId);
+    if (stepEl) {
+        // 如果步骤元素有信息显示区域，更新它
+        let infoEl = stepEl.querySelector('.step-info');
+        if (!infoEl) {
+            infoEl = document.createElement('div');
+            infoEl.className = 'step-info';
+            stepEl.appendChild(infoEl);
+        }
+        infoEl.textContent = info;
+        infoEl.style.fontSize = '0.8em';
+        infoEl.style.color = '#666';
+        infoEl.style.marginTop = '2px';
+    }
+}
+
+// 更新流程面板中的步骤状态（最终完成时调用）
 function updateFlowProgress(debugInfo) {
     if (!debugInfo) return;
     
-    // 根据调试信息更新流程状态
-    const steps = ['step-input', 'step-analyze', 'step-classify', 'step-route', 'step-database', 'step-generate', 'step-result'];
+    console.log('📊 最终调试信息:', debugInfo);
     
-    // 重置所有步骤
-    steps.forEach(stepId => {
-        const stepEl = document.getElementById(stepId);
-        if (stepEl) stepEl.classList.remove('active');
-    });
-    
-    // 根据意图和状态激活相应步骤
-    updateFlowStep('step-input', true);
-    
-    if (debugInfo.intent && debugInfo.intent !== '未识别') {
-        setTimeout(() => updateFlowStep('step-analyze', true), 200);
-        setTimeout(() => updateFlowStep('step-classify', true), 400);
-        setTimeout(() => updateFlowStep('step-route', true), 600);
+    // 最终完成，激活结果步骤
+    setTimeout(() => {
+        updateFlowStep('step-result', true);
         
-        if (debugInfo.has_products || debugInfo.has_price_info || debugInfo.has_tech_specs || debugInfo.has_order_info) {
-            setTimeout(() => updateFlowStep('step-database', true), 800);
+        // 显示最终统计信息
+        if (debugInfo.timing) {
+            const totalTime = debugInfo.timing.total_duration || 0;
+            const chunks = debugInfo.timing.total_chunks || 0;
+            updateStepInfo('step-result', `完成 (${totalTime}s, ${chunks} chunks)`);
         }
         
-        setTimeout(() => updateFlowStep('step-generate', true), 1000);
-        setTimeout(() => updateFlowStep('step-result', true), 1200);
-        
-        // 清除所有高亮
+        // 2秒后清除所有高亮
         setTimeout(() => {
+            const steps = ['step-input', 'step-analyze', 'step-classify', 'step-route', 'step-database', 'step-generate', 'step-result'];
             steps.forEach(stepId => {
                 const stepEl = document.getElementById(stepId);
-                if (stepEl) stepEl.classList.remove('active');
+                if (stepEl) {
+                    stepEl.classList.remove('active');
+                    // 清除步骤信息
+                    const infoEl = stepEl.querySelector('.step-info');
+                    if (infoEl) infoEl.remove();
+                }
             });
-        }, 2000);
-    }
+        }, 3000);
+    }, 200);
 }
 
 async function sendMessageStream(messageText) {
@@ -264,6 +340,8 @@ async function sendMessageStream(messageText) {
         let debugInfo = null;
         let timingInfo = null;
         let buffer = '';
+        let isFirstContentChunk = true;
+        let processingPrompt = '';
         
         try {
             while (true) {
@@ -284,36 +362,86 @@ async function sendMessageStream(messageText) {
                         const dataStr = line.slice(6);
                         
                         if (dataStr === '[DONE]') {
-                            // 流式输出完成，不在这里添加调试信息，避免重复
+                            // 流式输出完成
                             return;
                         }
                         
                         try {
                             const data = JSON.parse(dataStr);
                             
-                            if (data.type === 'debug') {
-                                debugInfo = data.data.debug_info;
-                                timingInfo = data.data.timing_info;
-                                updateFlowProgress(debugInfo);
+                            // 检查是否是OpenAI兼容格式
+                            if (data.object === 'chat.completion.chunk' && data.choices) {
+                                const choice = data.choices[0];
+                                const delta = choice.delta;
                                 
-                            } else if (data.type === 'content') {
-                                fullContent += data.data.content;
-                                updateStreamingMessage(streamingDiv, fullContent, false);
+                                // 处理实时调试信息
+                                if (data.system_fingerprint && data.system_fingerprint.startsWith('debug-') && data.x_debug_info) {
+                                    handleRealtimeDebugInfo(data.x_debug_info);
+                                    continue; // 跳过内容处理，继续下一个chunk
+                                }
                                 
-                            } else if (data.type === 'complete') {
-                                fullContent = data.data.full_response;
-                                debugInfo = data.data.debug_info;
-                                timingInfo = data.data.timing_info;
-                                // 只在complete事件时添加调试和性能信息
-                                updateStreamingMessage(streamingDiv, fullContent, true, debugInfo, timingInfo);
-                                updateFlowProgress(debugInfo);
+                                if (delta.content) {
+                                    const content = delta.content;
+                                    
+                                    // 检查是否是即时响应语（通过system_fingerprint判断）
+                                    if (data.system_fingerprint && data.system_fingerprint.startsWith('sales-') && isFirstContentChunk) {
+                                        // 这是即时响应语
+                                        processingPrompt = content;
+                                        updateStreamingMessage(streamingDiv, processingPrompt, false);
+                                        streamingDiv.dataset.processingPrompt = processingPrompt;
+                                        streamingDiv.dataset.isProcessingPrompt = 'true';
+                                        console.log('📤 收到即时响应语:', processingPrompt);
+                                    } else {
+                                        // 这是正常的内容流
+                                        fullContent += content;
+                                        
+                                        // 如果有处理提示语，保持它并追加新内容
+                                        if (streamingDiv.dataset.isProcessingPrompt === 'true') {
+                                            const savedPrompt = streamingDiv.dataset.processingPrompt || '';
+                                            const displayContent = savedPrompt + '\n\n' + fullContent;
+                                            updateStreamingMessage(streamingDiv, displayContent, false);
+                                        } else {
+                                            updateStreamingMessage(streamingDiv, fullContent, false);
+                                        }
+                                    }
+                                    
+                                    isFirstContentChunk = false;
+                                }
                                 
-                            } else if (data.type === 'error') {
-                                updateStreamingMessage(streamingDiv, `错误: ${data.data.error}`, true);
+                                // 检查是否完成
+                                if (choice.finish_reason === 'stop') {
+                                    // 提取调试信息
+                                    if (data.x_debug_info) {
+                                        debugInfo = {
+                                            intent: data.x_debug_info.intent,
+                                            processing_method: data.x_debug_info.processing_method,
+                                            has_user_needs: data.x_debug_info.has_user_needs,
+                                            has_products: data.x_debug_info.has_products,
+                                            has_price_info: data.x_debug_info.has_price_info,
+                                            has_tech_specs: data.x_debug_info.has_tech_specs,
+                                            has_order_info: data.x_debug_info.has_order_info
+                                        };
+                                        timingInfo = data.x_debug_info.timing;
+                                    }
+                                    
+                                    // 最终显示
+                                    let finalContent = fullContent;
+                                    if (streamingDiv.dataset.processingPrompt) {
+                                        finalContent = streamingDiv.dataset.processingPrompt + '\n\n' + fullContent;
+                                    }
+                                    
+                                    // 添加调试和性能信息
+                                    updateStreamingMessage(streamingDiv, finalContent, true, debugInfo, timingInfo);
+                                    updateFlowProgress(debugInfo);
+                                    
+                                    console.log('✅ 流式响应完成');
+                                    console.log('📊 调试信息:', debugInfo);
+                                    console.log('⏱️ 性能信息:', timingInfo);
+                                }
                             }
                             
                         } catch (e) {
-                            console.error('解析SSE数据失败:', e);
+                            console.error('解析SSE数据失败:', e, '原始数据:', dataStr);
                         }
                     }
                 }
@@ -411,7 +539,7 @@ async function sendMessage(message = null) {
         sendButton.disabled = false;
         sendButton.textContent = '发送';
         input.focus();
-    }
+   }
 }
 
 function sendSuggestion(text) {
@@ -480,7 +608,7 @@ document.addEventListener('DOMContentLoaded', function() {
     }
     
     // 绑定发送按钮
-    const sendButton = document.getElementById('send-button');
+        const sendButton = document.getElementById('send-button');
     if (sendButton) {
         sendButton.addEventListener('click', () => sendMessage());
     }

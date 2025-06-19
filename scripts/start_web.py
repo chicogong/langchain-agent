@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """
-启动Web应用
+销售助手Web服务启动脚本
+提供不同的启动选项和日志级别控制
 """
-import os
+
+import subprocess
 import sys
+import os
 from pathlib import Path
 from dotenv import load_dotenv
 
@@ -15,59 +18,66 @@ sys.path.insert(0, str(project_root))
 load_dotenv()
 
 def main():
-    print("🚀 启动销售助手Web应用...")
-    print("=" * 50)
+    # 确保在项目根目录
+    project_root = Path(__file__).parent.parent
+    os.chdir(project_root)
     
-    # 检查环境
-    try:
-        import uvicorn
-        from fastapi import FastAPI
-        import httpx
-        print("✅ 依赖检查通过")
-    except ImportError as e:
-        print(f"❌ 缺少依赖: {e}")
-        print("请运行: pip install -r config/requirements.txt")
+    if len(sys.argv) < 2:
+        print("🚀 销售助手Web服务启动脚本")
+        print("\n可用的启动选项:")
+        print("  python scripts/start_web.py normal     # 正常模式 (INFO级别日志)")
+        print("  python scripts/start_web.py debug      # 调试模式 (DEBUG级别，不含chunk详情)")
+        print("  python scripts/start_web.py verbose    # 详细模式 (DEBUG级别 + chunk详情)")
+        print("  python scripts/start_web.py quiet      # 安静模式 (WARNING级别)")
+        print("  python scripts/start_web.py custom     # 自定义模式 (显示完整命令行选项)")
+        print("\n环境变量选项:")
+        print("  LOG_LEVEL=INFO|DEBUG|WARNING|ERROR")
+        print("  CHUNK_DEBUG=true|false")
         return
     
-    # 检查自定义LLM模块
-    try:
-        from src.custom_llm import create_custom_llm
-        print("✅ 自定义LLM模块加载成功")
-    except ImportError as e:
-        print(f"❌ LLM模块加载失败: {e}")
+    mode = sys.argv[1].lower()
+    
+    if mode == "custom":
+        print("🔧 自定义启动模式 - 可用的命令行参数:")
+        print("  --debug                启用DEBUG级别日志")
+        print("  --log-level LEVEL      设置日志级别 (DEBUG|INFO|WARNING|ERROR)")
+        print("  --chunk-debug          启用chunk级别的详细日志")
+        print("  --host HOST           设置主机地址 (默认: 0.0.0.0)")
+        print("  --port PORT           设置端口 (默认: 8000)")
+        print("\n示例:")
+        print("  python -m web.web_app --log-level INFO --host 127.0.0.1 --port 8080")
+        print("  python -m web.web_app --debug --chunk-debug")
         return
     
-    # 检查环境变量配置
-    llm_url = os.getenv("CUSTOM_LLM_BASE_URL", "未配置")
-    llm_model = os.getenv("CUSTOM_LLM_MODEL", "未配置")
-    token_preview = os.getenv("CUSTOM_LLM_TOKEN", "未配置")
-    if token_preview and token_preview != "未配置":
-        token_preview = "已配置 ✅"
+    # 根据模式构建启动命令
+    base_cmd = [sys.executable, "-m", "web.web_app"]
     
-    # 启动Web应用
-    print("\n📱 Web应用信息:")
-    print("   前端界面: http://localhost:8000")
-    print("   API文档: http://localhost:8000/docs")
-    print("   健康检查: http://localhost:8000/api/health")
-    print("\n🔗 自定义LLM配置状态:")
-    print(f"   URL: {llm_url}")
-    print(f"   MODEL: {llm_model}")
-    print(f"   TOKEN: {token_preview}")
-    print("\n⚠️  注意: 跨域问题已配置解决")
-    print("\n" + "=" * 50)
+    if mode == "normal":
+        cmd = base_cmd + ["--log-level", "INFO"]
+        print("🟢 启动正常模式 - INFO级别日志")
+    elif mode == "debug":
+        cmd = base_cmd + ["--debug"]
+        print("🟡 启动调试模式 - DEBUG级别日志 (不含chunk详情)")
+    elif mode == "verbose":
+        cmd = base_cmd + ["--debug", "--chunk-debug"]
+        print("🔴 启动详细模式 - DEBUG级别日志 + chunk详情 (会产生大量日志)")
+    elif mode == "quiet":
+        cmd = base_cmd + ["--log-level", "WARNING"]
+        print("🟤 启动安静模式 - WARNING级别日志")
+    else:
+        print(f"❌ 未知模式: {mode}")
+        print("请使用: normal, debug, verbose, quiet, custom")
+        return
+    
+    print(f"📋 执行命令: {' '.join(cmd)}")
+    print("="*50)
     
     try:
-        uvicorn.run(
-            "web.web_app:app",  # 更新为新的模块路径
-            host="0.0.0.0",
-            port=8000,
-            reload=True,
-            log_level="info"
-        )
+        subprocess.run(cmd)
+    except KeyboardInterrupt:
+        print("\n👋 服务已停止")
     except Exception as e:
-        print(f"❌ 启动失败: {e}")
-        import traceback
-        traceback.print_exc()
+        print(f"❌ 启动失败: {str(e)}")
 
 if __name__ == "__main__":
     main() 
