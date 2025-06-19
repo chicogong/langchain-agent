@@ -560,54 +560,98 @@ async def chat_stream_endpoint(request: ChatRequest):
             
             # 使用优化的LLM调用（非流式但快速）
             from src.custom_llm import create_custom_llm
-            llm = create_custom_llm(temperature=0.7, max_tokens=200, timeout=15)  # 优化参数：减少token，增加超时
+            llm = create_custom_llm(temperature=0.7, max_tokens=200, timeout=15)
             
-            # 构建prompt
+            # 使用nodes.py中的优化prompt
+            from src.nodes import _invoke_llm_for_response
+            
+            # 直接使用nodes.py中的prompt构建逻辑
             prompts = {
-                "product_recommendation": """根据用户需求推荐产品，用自然口语化的语气回复。
+                "product_recommendation": """
+你是一个经验丰富的销售顾问，像朋友聊天一样给用户推荐产品。
 
 用户需求：{user_needs}
 推荐产品：{products}
 
-要求：语气轻松自然，像朋友聊天。""",
+请用轻松自然的语气推荐产品，就像朋友在给建议一样：
+- 不要太正式，要亲切自然
+- 可以用我觉得、建议你、这个不错这样的口语表达
+- 解释为什么推荐，但不要太长篇大论
+- 语气要真诚热情，像真的想帮用户找到合适产品
 
-                "price_inquiry": """告诉用户价格信息，用口语化的语气。
+重要要求：回复必须是纯文字，不能使用任何表情符号、markdown格式符号、特殊符号等，只用普通文字回复。
+""",
+                "price_inquiry": """
+你是个熟悉市场行情的销售，用自然的语气告诉用户价格。
 
 价格信息：{price_info}
 
-要求：语气自然亲切。""",
+请用自然亲切的语气回答价格问题：
+- 像朋友聊天一样，不要太正式
+- 可以说这个价位是、大概要、现在的价格这样的表达
+- 如果有优惠可以提一下，但别太推销
+- 语气要实在，不夸张
 
-                "tech_specs": """请用客服语音通话的方式介绍产品技术规格：
+重要要求：回复必须是纯文字，不能使用任何表情符号、markdown格式符号、特殊符号等，只用普通文字回复。
+""",
+                "tech_specs": """
+你是个懂技术但会说人话的顾问，用通俗的话介绍产品配置。
 
 技术规格：{tech_specs}
 
-要求：
-1. 语气自然平和，就像电话客服在跟客户介绍产品
-2. 不要使用任何markdown符号（如**、#、-等）
-3. 不要太夸张，保持专业但亲切的语调
-4. 用简单易懂的话解释技术术语
-5. 语速适中，信息清晰
-6. 适当使用"这个"、"那个"、"呢"、"哈"等口语词汇
-7. 重点信息可以重复强调，但要自然
-8. 整体就像真人在电话里介绍产品一样
+请用通俗易懂的话介绍配置：
+- 不要太技术化，要让普通人听得懂
+- 可以用比喻，比如这个配置挺不错的、够用了
+- 重点说用户关心的，别全部列一遍
+- 语气要轻松，像在给朋友解释
 
-输出纯文本，不要任何格式符号。""",
-
-                "purchase_guidance": """指导用户购买流程，用亲切的语气。
+重要要求：回复必须是纯文字，不能使用任何表情符号、markdown格式符号、特殊符号等，只用普通文字回复。
+""",
+                "purchase_guidance": """
+你是个贴心的销售，帮助用户完成购买。
 
 订单信息：{order_info}
 
-要求：语气温暖贴心。""",
+请用温暖贴心的语气指导购买：
+- 语气要温和，像朋友在帮忙
+- 可以说你看这样、我帮你、放心这个这样的表达
+- 让用户感到安心和被照顾
+- 别太着急，要有耐心
 
-                "general_inquiry": """回答用户问题，用友好自然的语气。
+重要要求：回复必须是纯文字，不能使用任何表情符号、markdown格式符号、特殊符号等，只用普通文字回复。
+""",
+                "general_inquiry": """
+你是个友善的客服，用自然的语气回答用户问题。
 
 用户问题：{user_message}
 
-要求：语气友好自然。"""
+请用友好自然的语气回答：
+- 就像平常聊天一样，别太正式
+- 可以用嗯、是这样的、我来告诉你这样的开头
+- 语气要温和友善，让用户感到舒服
+- 如果不确定可以诚实说我了解一下或稍等我确认下
+
+重要要求：回复必须是纯文字，不能使用任何表情符号、markdown格式符号、特殊符号等，只用普通文字回复。
+"""
             }
             
             prompt_template = prompts.get(prompt_type, prompts["general_inquiry"])
             formatted_prompt = prompt_template.format(**context)
+            
+            # 添加请求调试信息
+            logger.info(f"DEBUG - 使用的prompt类型: {prompt_type}")
+            logger.info(f"DEBUG - 格式化后的prompt长度: {len(formatted_prompt)}") 
+            logger.info(f"DEBUG - 格式化后的prompt前200字符: {formatted_prompt[:200]}...")
+            
+            # 发送请求信息到日志
+            request_data = {
+                "model": llm.model,
+                "messages": [{"role": "user", "content": formatted_prompt}],
+                "temperature": llm.temperature,
+                "max_tokens": llm.max_tokens,
+                "stream": True
+            }
+            logger.info(f"DEBUG - 发送给LLM的请求数据: {json.dumps(request_data, ensure_ascii=False, indent=2)}")
             
             logger.info(f"DEBUG - 开始真正的流式调用，prompt长度: {len(formatted_prompt)}")
             try:
