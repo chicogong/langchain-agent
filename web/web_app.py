@@ -450,57 +450,125 @@ async def chat_stream_endpoint(request: ChatRequest):
             instant_response = None
             instant_response_duration = 0
             
-            # 首先进行意图分类来判断是否需要即时响应语
+            # 检查是否需要显示即时响应语
             try:
-                from src.nodes import _classify_intent_with_llm, _classify_intent_with_keywords, should_show_instant_response, generate_instant_response_with_llm, get_instant_response
+                from src.nodes import should_show_instant_response, get_instant_response, _classify_intent_with_llm
+                user_message = request.message
                 
-                # 快速意图识别
+                # 尝试使用LLM进行意图预判断
                 try:
-                    intent, _ = _classify_intent_with_llm(request.message)
-                except:
-                    intent, _ = _classify_intent_with_keywords(request.message)
+                    intent_preview = _classify_intent_with_llm(user_message)
+                    if isinstance(intent_preview, tuple):
+                        intent_preview = intent_preview[0]
+                    logger.info(f"🔍 即时响应语LLM意图预判断: {intent_preview}")
+                except Exception as llm_error:
+                    logger.warning(f"⚠️ 即时响应语LLM预判断失败，使用关键词: {str(llm_error)}")
+                    # fallback到简单的关键词预判断
+                    intent_preview = "GENERAL_INQUIRY"
+                    if any(word in user_message.lower() for word in ['推荐', '买', '购买', '选择']):
+                        intent_preview = "PRODUCT_QUERY"
+                    elif any(word in user_message.lower() for word in ['价格', '多少钱', '费用']):
+                        intent_preview = "PRICE_INFO"
+                    elif any(word in user_message.lower() for word in ['配置', '参数', '规格']):
+                        intent_preview = "TECH_SPECS"
+                    logger.info(f"🔤 即时响应语关键词预判断: {intent_preview}")
                 
-                # 判断是否需要即时响应语
-                if should_show_instant_response(intent, request.message):
-                    instant_start = time.time()
+                if should_show_instant_response(intent_preview, user_message):
+                    # 尝试生成个性化的即时响应语
                     try:
-                        instant_response = generate_instant_response_with_llm(intent, request.message)
-                    except:
-                        instant_response = get_instant_response(intent)
-                    instant_response_duration = time.time() - instant_start
+                        from src.nodes import generate_instant_response_with_llm
+                        instant_response = generate_instant_response_with_llm(intent_preview, user_message)
+                        logger.info(f"🎯 生成个性化即时响应语: {instant_response}")
+                    except Exception as gen_error:
+                        logger.warning(f"⚠️ 个性化即时响应语生成失败，使用预设: {str(gen_error)}")
+                        instant_response = get_instant_response(intent_preview)
+                    
+                    instant_response_duration = time.time() - pre_graph_start
                     
                     # 发送即时响应语
-                    instant_data = {
-                        "type": "instant_response",
+                    prompt_data = {
+                        "type": "processing_prompt",
                         "data": {
                             "prompt": instant_response,
-                            "intent": intent,
-                            "timestamp": time.time()
+                            "timestamp": time.time(),
+                            "intent_preview": intent_preview
                         }
                     }
-                    yield f"data: {json.dumps(instant_data, ensure_ascii=False)}\n\n"
-                    logger.info(f"📤 发送即时响应语 - 内容: '{instant_response}', 意图: {intent}, 耗时: {instant_response_duration:.3f}s")
-                else:
-                    logger.info(f"ℹ️ 简单问候或一般询问，跳过即时响应语 - 意图: {intent}")
+                    yield f"data: {json.dumps(prompt_data, ensure_ascii=False)}\n\n"
+                    logger.info(f"📤 发送即时响应语: {instant_response}")
                     
             except Exception as e:
                 logger.error(f"❌ 即时响应语判断失败: {str(e)}")
                 instant_response = None
             
-            # 执行销售助手逻辑
-            pre_llm_start = time.time()
-            logger.info("🔄 开始执行销售助手流程")
+            # 添加简化模式开关 - 可以跳过图执行直接进行LLM调用
+            # 可以通过环境变量 ENABLE_FAST_MODE=true 或启动参数控制
+            ENABLE_FAST_MODE = os.getenv('ENABLE_FAST_MODE', 'true').lower() == 'true'
             
-            try:
-                # 执行图
-                final_state = await app.ainvoke(state)
-                logger.info("✅ 销售助手流程执行完成")
-            except Exception as graph_error:
-                logger.error(f"❌ 销售助手流程执行失败: {str(graph_error)}")
-                final_state = {"error_message": "处理请求时出现问题"}
-            
-            pre_llm_duration = time.time() - pre_llm_start
-            logger.info(f"⏱️ 销售助手流程耗时: {pre_llm_duration:.3f}秒")
+            if ENABLE_FAST_MODE:
+                logger.info("⚡ 启用快速模式 - 跳过图执行，但使用LLM意图识别")
+                
+                # 尝试使用LLM进行意图识别，失败则使用关键词fallback
+                intent_duration = 0
+                try:
+                    from src.nodes import _classify_intent_with_llm
+                    intent_start = time.time()
+                    intent = _classify_intent_with_llm(request.message)
+                    # 如果返回元组，取第一个元素
+                    if isinstance(intent, tuple):
+                        intent = intent[0]
+                    intent_duration = time.time() - intent_start
+                    logger.info(f"🧠 快速模式LLM意图识别完成 - 意图: {intent}, 耗时: {intent_duration:.3f}秒")
+                except Exception as llm_error:
+                    logger.warning(f"⚠️ LLM意图识别失败，使用关键词fallback: {str(llm_error)}")
+                    # fallback到关键词匹配
+                    user_message = request.message.lower()
+                    if any(word in user_message for word in ['推荐', '买', '购买', '选择', '要', '想要']):
+                        intent = "PRODUCT_QUERY"
+                    elif any(word in user_message for word in ['价格', '多少钱', '费用', '成本', '便宜', '贵']):
+                        intent = "PRICE_INFO"
+                    elif any(word in user_message for word in ['配置', '参数', '规格', '性能', '处理器']):
+                        intent = "TECH_SPECS"
+                    elif any(word in user_message for word in ['购买', '下单', '买']):
+                        intent = "PURCHASE_INTENT"
+                    else:
+                        intent = "GENERAL_INQUIRY"
+                    logger.info(f"🔤 使用关键词匹配意图: {intent}")
+                
+                # 构造简化的final_state
+                final_state = {
+                    "current_intent": intent,
+                    "current_step": "fast_mode_completed",
+                    "user_needs": None,
+                    "recommended_products": [],
+                    "price_info": {"message": "快速模式，价格信息由LLM生成"},
+                    "tech_specs": {"message": "快速模式，技术规格由LLM生成"},
+                    "order_info": {"message": "快速模式，订单信息由LLM生成"},
+                    "timing_info": {
+                        "fast_mode": True,
+                        "llm_intent_classification": intent_duration
+                    }
+                }
+                
+                pre_llm_duration = time.time() - pre_graph_start
+                logger.info(f"⚡ 快速模式完成 - 耗时: {pre_llm_duration:.3f}秒")
+                
+            else:
+                # 原有的完整图执行模式
+                logger.info("🔄 使用完整模式 - 执行销售助手图")
+                
+                try:
+                    # 执行图 - 修复：使用正确的graph实例
+                    from src.sales_agent import graph
+                    final_state = await graph.ainvoke(state)
+                    logger.info("✅ 销售助手流程执行完成")
+                except Exception as graph_error:
+                    logger.error(f"❌ 销售助手流程执行失败: {str(graph_error)}")
+                    logger.error(f"🔍 完整错误信息: {traceback.format_exc()}")
+                    final_state = {"error_message": "处理请求时出现问题"}
+                
+                pre_llm_duration = time.time() - pre_graph_start
+                logger.info(f"⏱️ 销售助手流程耗时: {pre_llm_duration:.3f}秒")
             
             # 发送调试信息
             intent = final_state.get("current_intent", "GENERAL_INQUIRY")
