@@ -479,16 +479,72 @@ async def chat_stream_endpoint(request: ChatRequest):
                     logger.info(f"🔤 即时响应语关键词预判断: {intent_preview}")
                 
                 if should_show_instant_response(intent_preview, user_message_text):
+                    # 发送即时响应语生成开始的调试信息
+                    instant_start_debug_chunk = {
+                        "id": f"chatcmpl-{request_id}",
+                        "object": "chat.completion.chunk",
+                        "created": int(time.time()),
+                        "model": "sales-assistant",
+                        "choices": [{
+                            "index": 0,
+                            "delta": {},
+                            "finish_reason": None
+                        }],
+                        "usage": None,
+                        "system_fingerprint": "debug-instant-start",
+                        "x_debug_info": {
+                            "step": "instant_response_started",
+                            "message": f"开始生成即时响应语 (意图: {intent_preview})",
+                            "intent": intent_preview,
+                            "timing": {"instant_start_time": round(time.time() - request_start, 3)}
+                        }
+                    }
+                    yield f"data: {json.dumps(instant_start_debug_chunk, ensure_ascii=False)}\n\n"
+                    
                     # 尝试生成个性化的即时响应语
+                    instant_llm_start = time.time()
+                    instant_llm_duration = 0
+                    instant_method = "fallback"
+                    
                     try:
                         from src.nodes import generate_instant_response_with_llm
                         instant_response = generate_instant_response_with_llm(intent_preview, user_message_text)
-                        logger.info(f"🎯 生成个性化即时响应语: {instant_response}")
+                        instant_llm_duration = time.time() - instant_llm_start
+                        instant_method = "llm"
+                        logger.info(f"🎯 生成个性化即时响应语: {instant_response}, 耗时: {instant_llm_duration:.3f}秒")
                     except Exception as gen_error:
+                        instant_llm_duration = time.time() - instant_llm_start
                         logger.warning(f"⚠️ 个性化即时响应语生成失败，使用预设: {str(gen_error)}")
                         instant_response = get_instant_response(intent_preview)
+                        instant_method = "fallback"
                     
                     instant_response_duration = time.time() - pre_graph_start
+                    
+                    # 发送即时响应语生成完成的调试信息
+                    instant_complete_debug_chunk = {
+                        "id": f"chatcmpl-{request_id}",
+                        "object": "chat.completion.chunk",
+                        "created": int(time.time()),
+                        "model": "sales-assistant",
+                        "choices": [{
+                            "index": 0,
+                            "delta": {},
+                            "finish_reason": None
+                        }],
+                        "usage": None,
+                        "system_fingerprint": "debug-instant-complete",
+                        "x_debug_info": {
+                            "step": "instant_response_completed",
+                            "message": f"即时响应语生成完成: {instant_response}",
+                            "instant_response": instant_response,
+                            "method": instant_method,
+                            "timing": {
+                                "instant_llm_duration": round(instant_llm_duration, 3),
+                                "instant_total_duration": round(instant_response_duration, 3)
+                            }
+                        }
+                    }
+                    yield f"data: {json.dumps(instant_complete_debug_chunk, ensure_ascii=False)}\n\n"
                     
                     # 发送即时响应语 - OpenAI格式
                     instant_chunk = {
@@ -542,6 +598,27 @@ async def chat_stream_endpoint(request: ChatRequest):
             if ENABLE_FAST_MODE:
                 logger.info("⚡ 启用快速模式 - 跳过图执行，但使用LLM意图识别")
                 
+                # 发送意图识别开始的调试信息
+                intent_start_debug_chunk = {
+                    "id": f"chatcmpl-{request_id}",
+                    "object": "chat.completion.chunk",
+                    "created": int(time.time()),
+                    "model": "sales-assistant",
+                    "choices": [{
+                        "index": 0,
+                        "delta": {},
+                        "finish_reason": None
+                    }],
+                    "usage": None,
+                    "system_fingerprint": "debug-intent-start",
+                    "x_debug_info": {
+                        "step": "intent_classification_started",
+                        "message": "开始LLM意图识别",
+                        "timing": {"intent_start_time": round(time.time() - request_start, 3)}
+                    }
+                }
+                yield f"data: {json.dumps(intent_start_debug_chunk, ensure_ascii=False)}\n\n"
+                
                 # 尝试使用LLM进行意图识别，失败则使用关键词fallback
                 intent_duration = 0
                 try:
@@ -569,24 +646,47 @@ async def chat_stream_endpoint(request: ChatRequest):
                         "system_fingerprint": "debug-intent",
                         "x_debug_info": {
                             "step": "intent_classified",
-                            "message": f"意图识别完成: {intent}",
+                            "message": f"LLM意图识别完成: {intent}",
                             "intent": intent,
                             "method": "llm",
-                            "timing": {"intent_duration": round(intent_duration, 3)}
+                            "timing": {"intent_llm_duration": round(intent_duration, 3)}
                         }
                     }
                     yield f"data: {json.dumps(intent_debug_chunk, ensure_ascii=False)}\n\n"
                 except Exception as llm_error:
                     logger.warning(f"⚠️ LLM意图识别失败，使用关键词fallback: {str(llm_error)}")
+                    
+                    # 发送fallback开始的调试信息
+                    fallback_debug_chunk = {
+                        "id": f"chatcmpl-{request_id}",
+                        "object": "chat.completion.chunk",
+                        "created": int(time.time()),
+                        "model": "sales-assistant",
+                        "choices": [{
+                            "index": 0,
+                            "delta": {},
+                            "finish_reason": None
+                        }],
+                        "usage": None,
+                        "system_fingerprint": "debug-intent-fallback",
+                        "x_debug_info": {
+                            "step": "intent_fallback_started",
+                            "message": "LLM失败，使用关键词匹配",
+                            "timing": {"fallback_start_time": round(time.time() - request_start, 3)}
+                        }
+                    }
+                    yield f"data: {json.dumps(fallback_debug_chunk, ensure_ascii=False)}\n\n"
+                    
                     # fallback到完整的关键词匹配函数
                     from src.nodes import _classify_intent_with_keywords
+                    keyword_start = time.time()
                     result = _classify_intent_with_keywords(request.message)
                     if isinstance(result, tuple):
                         intent, keyword_duration = result
                         intent_duration = keyword_duration  # 使用关键词匹配的时间
                     else:
                         intent = result
-                        intent_duration = 0
+                        intent_duration = time.time() - keyword_start
                     # 确保intent是字符串类型
                     intent = str(intent) if intent else "GENERAL_INQUIRY"
                     logger.info(f"🔤 使用关键词匹配意图: {intent}")
@@ -606,10 +706,10 @@ async def chat_stream_endpoint(request: ChatRequest):
                         "system_fingerprint": "debug-intent",
                         "x_debug_info": {
                             "step": "intent_classified",
-                            "message": f"意图识别完成: {intent} (关键词匹配)",
+                            "message": f"关键词意图识别完成: {intent}",
                             "intent": intent,
                             "method": "keywords",
-                            "timing": {"intent_duration": round(intent_duration, 3)}
+                            "timing": {"intent_keyword_duration": round(intent_duration, 3)}
                         }
                     }
                     yield f"data: {json.dumps(intent_debug_chunk, ensure_ascii=False)}\n\n"

@@ -204,12 +204,32 @@ function handleRealtimeDebugInfo(debugInfo) {
             updateFlowStep('step-input', true);
             break;
             
-        case 'intent_classified':
+        case 'instant_response_started':
             updateFlowStep('step-analyze', true);
-            setTimeout(() => updateFlowStep('step-classify', true), 100);
+            updateStepInfo('step-analyze', `开始生成即时响应语 (${debugInfo.intent})`);
+            break;
             
+        case 'instant_response_completed':
+            // 显示即时响应语生成结果和耗时
+            const instantInfo = `即时响应语: "${debugInfo.instant_response}" (${debugInfo.method}, ${debugInfo.timing?.instant_llm_duration || 0}ms)`;
+            updateStepInfo('step-analyze', instantInfo);
+            break;
+            
+        case 'intent_classification_started':
+            updateFlowStep('step-classify', true);
+            updateStepInfo('step-classify', '开始LLM意图识别...');
+            break;
+            
+        case 'intent_fallback_started':
+            updateStepInfo('step-classify', 'LLM失败，使用关键词匹配...');
+            break;
+            
+        case 'intent_classified':
             // 显示意图识别结果和耗时
-            const intentInfo = `${debugInfo.intent} (${debugInfo.method || 'auto'}, ${debugInfo.timing?.intent_duration || 0}ms)`;
+            const llmDuration = debugInfo.timing?.intent_llm_duration;
+            const keywordDuration = debugInfo.timing?.intent_keyword_duration;
+            const duration = llmDuration || keywordDuration || 0;
+            const intentInfo = `${debugInfo.intent} (${debugInfo.method}, ${duration}ms)`;
             updateStepInfo('step-classify', intentInfo);
             break;
             
@@ -230,6 +250,7 @@ function handleRealtimeDebugInfo(debugInfo) {
             
         case 'llm_generation_started':
             updateFlowStep('step-generate', true);
+            updateStepInfo('step-generate', '开始生成AI回复...');
             break;
     }
 }
