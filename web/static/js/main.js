@@ -192,42 +192,97 @@ function hideTypingIndicator() {
     }
 }
 
-// 更新流程面板中的步骤状态
+// 处理实时调试信息
+function handleRealtimeDebugInfo(debugInfo) {
+    if (!debugInfo) return;
+    
+    console.log('📊 收到实时调试信息:', debugInfo);
+    
+    // 根据不同的步骤更新UI
+    switch (debugInfo.step) {
+        case 'input_received':
+            updateFlowStep('step-input', true);
+            break;
+            
+        case 'intent_classified':
+            updateFlowStep('step-analyze', true);
+            setTimeout(() => updateFlowStep('step-classify', true), 100);
+            
+            // 显示意图识别结果和耗时
+            const intentInfo = `${debugInfo.intent} (${debugInfo.method || 'auto'}, ${debugInfo.timing?.intent_duration || 0}ms)`;
+            updateStepInfo('step-classify', intentInfo);
+            break;
+            
+        case 'processing_completed':
+            updateFlowStep('step-route', true);
+            
+            if (debugInfo.processing_method === 'full_graph') {
+                // 完整模式显示数据库查询步骤
+                if (debugInfo.has_products || debugInfo.has_price_info || debugInfo.has_tech_specs || debugInfo.has_order_info) {
+                    setTimeout(() => updateFlowStep('step-database', true), 100);
+                }
+            }
+            
+            // 显示处理耗时
+            const processingInfo = `${debugInfo.processing_method === 'fast_mode' ? '快速模式' : '完整模式'} (${debugInfo.timing?.pre_llm_duration || 0}ms)`;
+            updateStepInfo('step-route', processingInfo);
+            break;
+            
+        case 'llm_generation_started':
+            updateFlowStep('step-generate', true);
+            break;
+    }
+}
+
+// 更新步骤信息显示
+function updateStepInfo(stepId, info) {
+    const stepEl = document.getElementById(stepId);
+    if (stepEl) {
+        // 如果步骤元素有信息显示区域，更新它
+        let infoEl = stepEl.querySelector('.step-info');
+        if (!infoEl) {
+            infoEl = document.createElement('div');
+            infoEl.className = 'step-info';
+            stepEl.appendChild(infoEl);
+        }
+        infoEl.textContent = info;
+        infoEl.style.fontSize = '0.8em';
+        infoEl.style.color = '#666';
+        infoEl.style.marginTop = '2px';
+    }
+}
+
+// 更新流程面板中的步骤状态（最终完成时调用）
 function updateFlowProgress(debugInfo) {
     if (!debugInfo) return;
     
-    // 根据调试信息更新流程状态
-    const steps = ['step-input', 'step-analyze', 'step-classify', 'step-route', 'step-database', 'step-generate', 'step-result'];
+    console.log('📊 最终调试信息:', debugInfo);
     
-    // 重置所有步骤
-    steps.forEach(stepId => {
-        const stepEl = document.getElementById(stepId);
-        if (stepEl) stepEl.classList.remove('active');
-    });
-    
-    // 根据意图和状态激活相应步骤
-    updateFlowStep('step-input', true);
-    
-    if (debugInfo.intent && debugInfo.intent !== '未识别') {
-        setTimeout(() => updateFlowStep('step-analyze', true), 200);
-        setTimeout(() => updateFlowStep('step-classify', true), 400);
-        setTimeout(() => updateFlowStep('step-route', true), 600);
+    // 最终完成，激活结果步骤
+    setTimeout(() => {
+        updateFlowStep('step-result', true);
         
-        if (debugInfo.has_products || debugInfo.has_price_info || debugInfo.has_tech_specs || debugInfo.has_order_info) {
-            setTimeout(() => updateFlowStep('step-database', true), 800);
+        // 显示最终统计信息
+        if (debugInfo.timing) {
+            const totalTime = debugInfo.timing.total_duration || 0;
+            const chunks = debugInfo.timing.total_chunks || 0;
+            updateStepInfo('step-result', `完成 (${totalTime}s, ${chunks} chunks)`);
         }
         
-        setTimeout(() => updateFlowStep('step-generate', true), 1000);
-        setTimeout(() => updateFlowStep('step-result', true), 1200);
-        
-        // 清除所有高亮
+        // 2秒后清除所有高亮
         setTimeout(() => {
+            const steps = ['step-input', 'step-analyze', 'step-classify', 'step-route', 'step-database', 'step-generate', 'step-result'];
             steps.forEach(stepId => {
                 const stepEl = document.getElementById(stepId);
-                if (stepEl) stepEl.classList.remove('active');
+                if (stepEl) {
+                    stepEl.classList.remove('active');
+                    // 清除步骤信息
+                    const infoEl = stepEl.querySelector('.step-info');
+                    if (infoEl) infoEl.remove();
+                }
             });
-        }, 2000);
-    }
+        }, 3000);
+    }, 200);
 }
 
 async function sendMessageStream(messageText) {
@@ -297,6 +352,12 @@ async function sendMessageStream(messageText) {
                             if (data.object === 'chat.completion.chunk' && data.choices) {
                                 const choice = data.choices[0];
                                 const delta = choice.delta;
+                                
+                                // 处理实时调试信息
+                                if (data.system_fingerprint && data.system_fingerprint.startsWith('debug-') && data.x_debug_info) {
+                                    handleRealtimeDebugInfo(data.x_debug_info);
+                                    continue; // 跳过内容处理，继续下一个chunk
+                                }
                                 
                                 if (delta.content) {
                                     const content = delta.content;

@@ -514,6 +514,27 @@ async def chat_stream_endpoint(request: ChatRequest):
                 logger.error(f"❌ 即时响应语判断失败: {str(e)}")
                 instant_response = None
             
+            # 发送开始处理的调试信息
+            start_debug_chunk = {
+                "id": f"chatcmpl-{request_id}",
+                "object": "chat.completion.chunk",
+                "created": int(time.time()),
+                "model": "sales-assistant",
+                "choices": [{
+                    "index": 0,
+                    "delta": {},
+                    "finish_reason": None
+                }],
+                "usage": None,
+                "system_fingerprint": "debug-start",
+                "x_debug_info": {
+                    "step": "input_received",
+                    "message": "开始处理用户输入",
+                    "timing": {"start_time": round(time.time() - request_start, 3)}
+                }
+            }
+            yield f"data: {json.dumps(start_debug_chunk, ensure_ascii=False)}\n\n"
+            
             # 添加简化模式开关 - 可以跳过图执行直接进行LLM调用
             # 可以通过环境变量 ENABLE_FAST_MODE=true 或启动参数控制
             ENABLE_FAST_MODE = os.getenv('ENABLE_FAST_MODE', 'true').lower() == 'true'
@@ -532,6 +553,29 @@ async def chat_stream_endpoint(request: ChatRequest):
                         intent = intent[0]
                     intent_duration = time.time() - intent_start
                     logger.info(f"🧠 快速模式LLM意图识别完成 - 意图: {intent}, 耗时: {intent_duration:.3f}秒")
+                    
+                    # 发送意图识别完成的调试信息
+                    intent_debug_chunk = {
+                        "id": f"chatcmpl-{request_id}",
+                        "object": "chat.completion.chunk", 
+                        "created": int(time.time()),
+                        "model": "sales-assistant",
+                        "choices": [{
+                            "index": 0,
+                            "delta": {},
+                            "finish_reason": None
+                        }],
+                        "usage": None,
+                        "system_fingerprint": "debug-intent",
+                        "x_debug_info": {
+                            "step": "intent_classified",
+                            "message": f"意图识别完成: {intent}",
+                            "intent": intent,
+                            "method": "llm",
+                            "timing": {"intent_duration": round(intent_duration, 3)}
+                        }
+                    }
+                    yield f"data: {json.dumps(intent_debug_chunk, ensure_ascii=False)}\n\n"
                 except Exception as llm_error:
                     logger.warning(f"⚠️ LLM意图识别失败，使用关键词fallback: {str(llm_error)}")
                     # fallback到完整的关键词匹配函数
@@ -546,6 +590,29 @@ async def chat_stream_endpoint(request: ChatRequest):
                     # 确保intent是字符串类型
                     intent = str(intent) if intent else "GENERAL_INQUIRY"
                     logger.info(f"🔤 使用关键词匹配意图: {intent}")
+                    
+                    # 发送关键词意图识别完成的调试信息
+                    intent_debug_chunk = {
+                        "id": f"chatcmpl-{request_id}",
+                        "object": "chat.completion.chunk", 
+                        "created": int(time.time()),
+                        "model": "sales-assistant",
+                        "choices": [{
+                            "index": 0,
+                            "delta": {},
+                            "finish_reason": None
+                        }],
+                        "usage": None,
+                        "system_fingerprint": "debug-intent",
+                        "x_debug_info": {
+                            "step": "intent_classified",
+                            "message": f"意图识别完成: {intent} (关键词匹配)",
+                            "intent": intent,
+                            "method": "keywords",
+                            "timing": {"intent_duration": round(intent_duration, 3)}
+                        }
+                    }
+                    yield f"data: {json.dumps(intent_debug_chunk, ensure_ascii=False)}\n\n"
                 
                 # 构造简化的final_state
                 final_state = {
@@ -565,6 +632,28 @@ async def chat_stream_endpoint(request: ChatRequest):
                 pre_llm_duration = time.time() - pre_graph_start
                 logger.info(f"⚡ 快速模式完成 - 耗时: {pre_llm_duration:.3f}秒")
                 
+                # 发送快速模式完成的调试信息
+                fast_mode_debug_chunk = {
+                    "id": f"chatcmpl-{request_id}",
+                    "object": "chat.completion.chunk",
+                    "created": int(time.time()),
+                    "model": "sales-assistant",
+                    "choices": [{
+                        "index": 0,
+                        "delta": {},
+                        "finish_reason": None
+                    }],
+                    "usage": None,
+                    "system_fingerprint": "debug-processing",
+                    "x_debug_info": {
+                        "step": "processing_completed",
+                        "message": "快速模式处理完成，准备生成回复",
+                        "processing_method": "fast_mode",
+                        "timing": {"pre_llm_duration": round(pre_llm_duration, 3)}
+                    }
+                }
+                yield f"data: {json.dumps(fast_mode_debug_chunk, ensure_ascii=False)}\n\n"
+                
             else:
                 # 原有的完整图执行模式
                 logger.info("🔄 使用完整模式 - 执行销售助手图")
@@ -581,10 +670,58 @@ async def chat_stream_endpoint(request: ChatRequest):
                 
                 pre_llm_duration = time.time() - pre_graph_start
                 logger.info(f"⏱️ 销售助手流程耗时: {pre_llm_duration:.3f}秒")
+                
+                # 发送完整模式完成的调试信息
+                full_mode_debug_chunk = {
+                    "id": f"chatcmpl-{request_id}",
+                    "object": "chat.completion.chunk",
+                    "created": int(time.time()),
+                    "model": "sales-assistant",
+                    "choices": [{
+                        "index": 0,
+                        "delta": {},
+                        "finish_reason": None
+                    }],
+                    "usage": None,
+                    "system_fingerprint": "debug-processing",
+                    "x_debug_info": {
+                        "step": "processing_completed",
+                        "message": "完整图执行完成，准备生成回复",
+                        "processing_method": "full_graph",
+                        "has_user_needs": bool(final_state.get("user_needs")),
+                        "has_products": bool(final_state.get("recommended_products")),
+                        "has_price_info": bool(final_state.get("price_info")),
+                        "has_tech_specs": bool(final_state.get("tech_specs")),
+                        "has_order_info": bool(final_state.get("order_info")),
+                        "timing": {"pre_llm_duration": round(pre_llm_duration, 3)}
+                    }
+                }
+                yield f"data: {json.dumps(full_mode_debug_chunk, ensure_ascii=False)}\n\n"
             
             # 开始LLM生成
             llm_start = time.time()
             logger.info("🧠 开始LLM回复生成")
+            
+            # 发送LLM生成开始的调试信息
+            llm_start_debug_chunk = {
+                "id": f"chatcmpl-{request_id}",
+                "object": "chat.completion.chunk",
+                "created": int(time.time()),
+                "model": "sales-assistant",
+                "choices": [{
+                    "index": 0,
+                    "delta": {},
+                    "finish_reason": None
+                }],
+                "usage": None,
+                "system_fingerprint": "debug-llm-start",
+                "x_debug_info": {
+                    "step": "llm_generation_started",
+                    "message": "开始生成AI回复",
+                    "timing": {"llm_start_time": round(time.time() - request_start, 3)}
+                }
+            }
+            yield f"data: {json.dumps(llm_start_debug_chunk, ensure_ascii=False)}\n\n"
             
             # 根据意图确定prompt类型和上下文
             intent = final_state.get("current_intent", "GENERAL_INQUIRY")
