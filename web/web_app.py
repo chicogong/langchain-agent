@@ -12,6 +12,7 @@ import logging
 import traceback  # 添加traceback用于详细错误信息
 from typing import Dict, Any, List
 from pathlib import Path
+import argparse
 
 # 禁用LangSmith追踪避免错误日志
 os.environ["LANGSMITH_TRACING"] = "false"
@@ -26,15 +27,55 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import HumanMessage, AIMessage
 
 # 延迟导入sales_agent避免启动时的依赖问题
 # from src.sales_agent import graph
 
+# 解析命令行参数
+def parse_args():
+    parser = argparse.ArgumentParser(description='智能销售助手Web服务')
+    parser.add_argument('--debug', action='store_true', 
+                       help='启用DEBUG级别日志（包含详细的chunk日志）')
+    parser.add_argument('--log-level', choices=['DEBUG', 'INFO', 'WARNING', 'ERROR'], 
+                       default=None, help='设置日志级别')
+    parser.add_argument('--host', default='0.0.0.0', help='服务器主机地址')
+    parser.add_argument('--port', type=int, default=8000, help='服务器端口')
+    parser.add_argument('--chunk-debug', action='store_true',
+                       help='启用chunk级别的debug日志（会产生大量日志）')
+    return parser.parse_args()
+
+# 获取日志配置
+def get_log_config():
+    args = parse_args()
+    
+    # 优先级：命令行参数 > 环境变量 > 默认值
+    if args.log_level:
+        log_level = getattr(logging, args.log_level)
+    elif args.debug:
+        log_level = logging.DEBUG
+    else:
+        # 从环境变量获取，默认为INFO
+        env_level = os.getenv('LOG_LEVEL', 'INFO').upper()
+        log_level = getattr(logging, env_level, logging.INFO)
+    
+    # chunk debug控制
+    chunk_debug = args.chunk_debug or os.getenv('CHUNK_DEBUG', '').lower() in ('true', '1', 'yes')
+    
+    return {
+        'level': log_level,
+        'chunk_debug': chunk_debug,
+        'host': args.host,
+        'port': args.port
+    }
+
+# 获取配置
+config = get_log_config()
+
 # 配置日志
 logging.basicConfig(
-    level=logging.DEBUG,  # 改为DEBUG级别以支持chunk日志
-    format='%(asctime)s - %(name)s - %(levelname)s - [%(filename)s:%(lineno)d] - %(message)s',  # 增加文件名和行号
+    level=config['level'],
+    format='%(asctime)s - %(name)s - %(levelname)s - [%(filename)s:%(lineno)d] - %(message)s',
     handlers=[
         logging.StreamHandler(),
         logging.FileHandler('logs/web_app.log', encoding='utf-8')
@@ -49,6 +90,13 @@ logging.getLogger("fastapi").setLevel(logging.INFO)  # FastAPI日志保持INFO�
 
 # 确保日志目录存在
 os.makedirs('logs', exist_ok=True)
+
+# 打印启动配置
+logger.info(f"🚀 销售助手Web服务启动配置:")
+logger.info(f"   ├─ 日志级别: {logging.getLevelName(config['level'])}")
+logger.info(f"   ├─ Chunk调试: {'启用' if config['chunk_debug'] else '禁用'}")
+logger.info(f"   ├─ 服务地址: {config['host']}:{config['port']}")
+logger.info(f"   └─ 日志文件: logs/web_app.log")
 
 # 创建FastAPI应用
 app = FastAPI(
@@ -397,28 +445,47 @@ async def chat_stream_endpoint(request: ChatRequest):
                 "conversation_id": request.conversation_id
             }
             
-            # 立即生成并发送处理提示语
-            prompt_start = time.time()
+            # 开始图的执行，检查是否需要即时响应语
+            pre_graph_start = time.time()
+            instant_response = None
+            instant_response_duration = 0
+            
+            # 首先进行意图分类来判断是否需要即时响应语
             try:
-                from src.nodes import generate_processing_prompt_with_llm
-                processing_prompt = generate_processing_prompt_with_llm("general", request.message)
-                logger.info(f"🎯 生成处理提示: {processing_prompt}")
+                from src.nodes import _classify_intent_with_llm, _classify_intent_with_keywords, should_show_instant_response, generate_instant_response_with_llm, get_instant_response
+                
+                # 快速意图识别
+                try:
+                    intent, _ = _classify_intent_with_llm(request.message)
+                except:
+                    intent, _ = _classify_intent_with_keywords(request.message)
+                
+                # 判断是否需要即时响应语
+                if should_show_instant_response(intent, request.message):
+                    instant_start = time.time()
+                    try:
+                        instant_response = generate_instant_response_with_llm(intent, request.message)
+                    except:
+                        instant_response = get_instant_response(intent)
+                    instant_response_duration = time.time() - instant_start
+                    
+                    # 发送即时响应语
+                    instant_data = {
+                        "type": "instant_response",
+                        "data": {
+                            "prompt": instant_response,
+                            "intent": intent,
+                            "timestamp": time.time()
+                        }
+                    }
+                    yield f"data: {json.dumps(instant_data, ensure_ascii=False)}\n\n"
+                    logger.info(f"📤 发送即时响应语 - 内容: '{instant_response}', 意图: {intent}, 耗时: {instant_response_duration:.3f}s")
+                else:
+                    logger.info(f"ℹ️ 简单问候或一般询问，跳过即时响应语 - 意图: {intent}")
+                    
             except Exception as e:
-                logger.error(f"❌ 生成处理提示失败: {str(e)}")
-                processing_prompt = "稍等哈"
-            
-            prompt_duration = time.time() - prompt_start
-            
-            # 立即发送处理提示语作为第一个chunk
-            prompt_data = {
-                "type": "processing_prompt",
-                "data": {
-                    "prompt": processing_prompt,
-                    "timestamp": time.time()
-                }
-            }
-            yield f"data: {json.dumps(prompt_data, ensure_ascii=False)}\n\n"
-            logger.info(f"📤 发送处理提示chunk - 内容: '{processing_prompt}', 耗时: {prompt_duration:.3f}s")
+                logger.error(f"❌ 即时响应语判断失败: {str(e)}")
+                instant_response = None
             
             # 执行销售助手逻辑
             pre_llm_start = time.time()
@@ -452,7 +519,7 @@ async def chat_stream_endpoint(request: ChatRequest):
                     },
                     "timing_info": {
                         **final_state.get("timing_info", {}),
-                        "prompt_generation_duration": round(prompt_duration, 3),
+                        "instant_response_duration": round(instant_response_duration, 3),
                         "pre_llm_duration": round(pre_llm_duration, 3)
                     }
                 }
@@ -575,7 +642,8 @@ async def chat_stream_endpoint(request: ChatRequest):
                     chunk_json = json.dumps(chunk_data, ensure_ascii=False)
                     sse_chunk = f"data: {chunk_json}\n\n"
                     
-                    logger.debug(f"📦 发送真实chunk #{chunk_count} - 内容: '{content_chunk}', 累计长度: {len(response_text)}字符")
+                    if config['chunk_debug']:
+                        logger.debug(f"📦 发送真实chunk #{chunk_count} - 内容: '{content_chunk}', 累计长度: {len(response_text)}字符")
                     
                     yield sse_chunk
                 
@@ -793,31 +861,47 @@ async def debug_intent_classify(request: IntentClassifyRequest):
 @app.post("/api/debug/generate-prompt", response_model=PromptGenerateResponse)
 async def debug_generate_prompt(request: PromptGenerateRequest):
     """
-    Debug接口：处理提示语生成测试
-    支持不同类型的提示语生成
+    Debug接口：即时响应语生成测试
+    支持不同类型的即时响应语生成
     """
     start_time = time.time()
     
-    logger.info(f"🎯 Debug提示语生成请求 - 类型: {request.prompt_type}, 消息: {request.user_message[:50]}...")
+    logger.info(f"🎯 Debug即时响应语生成请求 - 类型: {request.prompt_type}, 消息: {request.user_message[:50]}...")
     
     try:
-        from src.nodes import generate_processing_prompt_with_llm
+        from src.nodes import generate_instant_response_with_llm, get_instant_response, should_show_instant_response
+        
+        # 将prompt_type映射到intent
+        intent_mapping = {
+            "general": "GENERAL_INQUIRY",
+            "product": "PRODUCT_QUERY", 
+            "price": "PRICE_INFO",
+            "tech_specs": "TECH_SPECS",
+            "purchase": "PURCHASE_INTENT"
+        }
+        intent = intent_mapping.get(request.prompt_type, "GENERAL_INQUIRY")
+        
+        # 首先检查是否应该显示即时响应语
+        should_show = should_show_instant_response(intent, request.user_message)
+        
+        if not should_show:
+            response = PromptGenerateResponse(
+                prompt="[不需要显示即时响应语]",
+                prompt_type=request.prompt_type,
+                timing=round(time.time() - start_time, 3),
+                fallback_used=False
+            )
+            logger.info(f"ℹ️ 简单问候或一般询问，不需要即时响应语")
+            return response
         
         fallback_used = False
         try:
             # 尝试LLM生成
-            prompt = generate_processing_prompt_with_llm(request.prompt_type, request.user_message)
+            prompt = generate_instant_response_with_llm(intent, request.user_message)
         except Exception as e:
-            logger.warning(f"LLM生成提示语失败，使用预设提示: {str(e)}")
-            # 使用预设提示语作为fallback
-            fallback_prompts = {
-                "general": "稍等哈",
-                "product": "查产品",
-                "price": "查价格",
-                "tech_specs": "查配置",
-                "purchase": "处理订单"
-            }
-            prompt = fallback_prompts.get(request.prompt_type, "处理中")
+            logger.warning(f"LLM生成即时响应语失败，使用预设: {str(e)}")
+            # 使用预设即时响应语作为fallback
+            prompt = get_instant_response(intent)
             fallback_used = True
         
         timing = time.time() - start_time
@@ -829,13 +913,13 @@ async def debug_generate_prompt(request: PromptGenerateRequest):
             fallback_used=fallback_used
         )
         
-        logger.info(f"✅ Debug提示语生成完成 - 提示: '{prompt}', 耗时: {timing:.3f}秒, 使用fallback: {fallback_used}")
+        logger.info(f"✅ Debug即时响应语生成完成 - 提示: '{prompt}', 耗时: {timing:.3f}秒, 使用fallback: {fallback_used}")
         return response
         
     except Exception as e:
         timing = time.time() - start_time
-        logger.error(f"❌ Debug提示语生成失败 - 耗时: {timing:.3f}秒, 错误: {str(e)}")
-        raise HTTPException(status_code=500, detail=f"提示语生成失败: {str(e)}")
+        logger.error(f"❌ Debug即时响应语生成失败 - 耗时: {timing:.3f}秒, 错误: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"即时响应语生成失败: {str(e)}")
 
 @app.post("/api/debug/analyze-needs", response_model=NeedsAnalysisResponse)
 async def debug_analyze_needs(request: NeedsAnalysisRequest):
@@ -956,8 +1040,8 @@ if __name__ == "__main__":
     
     uvicorn.run(
         "web.web_app:app", 
-        host="0.0.0.0", 
-        port=8000,
+        host=config['host'], 
+        port=config['port'],
         reload=True,
         log_level="info"
     ) 

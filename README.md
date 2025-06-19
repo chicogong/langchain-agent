@@ -92,14 +92,56 @@ langchain-agent/
    ```
 
 5. **启动服务**
+
+   #### 🚀 使用启动脚本（推荐）
+   ```bash
+   # 正常模式 - INFO级别日志 (生产环境推荐)
+   python scripts/start_web.py normal
+   
+   # 调试模式 - DEBUG级别日志，不含chunk详情 (开发调试)
+   python scripts/start_web.py debug
+   
+   # 详细模式 - DEBUG级别 + chunk详情 (深度调试，会产生大量日志)
+   python scripts/start_web.py verbose
+   
+   # 安静模式 - 只显示WARNING级别以上日志 (生产环境安静模式)
+   python scripts/start_web.py quiet
+   
+   # 查看所有启动选项
+   python scripts/start_web.py custom
+   ```
+
+   #### ⚙️ 直接启动（高级用户）
+```bash
+   # 基础启动
+   python -m web.web_app
+   
+   # 自定义日志级别
+   python -m web.web_app --log-level INFO
+   python -m web.web_app --debug
+   python -m web.web_app --debug --chunk-debug
+   
+   # 自定义主机和端口
+   python -m web.web_app --host 127.0.0.1 --port 8080
+   ```
+
+   #### 🌍 环境变量控制
+   ```bash
+   # 通过环境变量控制日志
+   export LOG_LEVEL=INFO
+   export CHUNK_DEBUG=false
+   python -m web.web_app
+   
+   # 一次性设置
+   LOG_LEVEL=DEBUG CHUNK_DEBUG=true python -m web.web_app
+   ```
+
+   #### 🔧 其他启动方式
    ```bash
    # 方式1: 使用主启动脚本
    python start.py
    
-   # 方式2: 直接启动Web服务
-   python web/web_app.py
-   
-   # 方式3: 使用LangGraph Studio (开发模式)
+   # 方式2: 使用LangGraph Studio (开发模式)
    langgraph dev --config config/langgraph.json
    ```
 

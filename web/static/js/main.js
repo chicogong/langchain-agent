@@ -435,7 +435,7 @@ async function sendMessage(message = null) {
         sendButton.disabled = false;
         sendButton.textContent = '发送';
         input.focus();
-    }
+   }
 }
 
 function sendSuggestion(text) {
@@ -504,7 +504,7 @@ document.addEventListener('DOMContentLoaded', function() {
     }
     
     // 绑定发送按钮
-    const sendButton = document.getElementById('send-button');
+        const sendButton = document.getElementById('send-button');
     if (sendButton) {
         sendButton.addEventListener('click', () => sendMessage());
     }
