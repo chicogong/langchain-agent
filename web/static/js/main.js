@@ -332,7 +332,12 @@ async function sendMessageStream(messageText) {
                                     if (data.x_debug_info) {
                                         debugInfo = {
                                             intent: data.x_debug_info.intent,
-                                            processing_method: data.x_debug_info.processing_method
+                                            processing_method: data.x_debug_info.processing_method,
+                                            has_user_needs: data.x_debug_info.has_user_needs,
+                                            has_products: data.x_debug_info.has_products,
+                                            has_price_info: data.x_debug_info.has_price_info,
+                                            has_tech_specs: data.x_debug_info.has_tech_specs,
+                                            has_order_info: data.x_debug_info.has_order_info
                                         };
                                         timingInfo = data.x_debug_info.timing;
                                     }

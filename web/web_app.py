@@ -755,6 +755,11 @@ async def chat_stream_endpoint(request: ChatRequest):
                 "x_debug_info": {
                     "intent": intent,
                     "processing_method": "fast_mode" if ENABLE_FAST_MODE else "full_graph",
+                    "has_user_needs": bool(final_state.get("user_needs")),
+                    "has_products": bool(final_state.get("recommended_products")),
+                    "has_price_info": bool(final_state.get("price_info")),
+                    "has_tech_specs": bool(final_state.get("tech_specs")),
+                    "has_order_info": bool(final_state.get("order_info")),
                     "timing": {
                         "pre_llm_duration": round(pre_llm_duration, 3),
                         "llm_duration": round(llm_duration, 3),
