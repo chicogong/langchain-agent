@@ -24,7 +24,7 @@ sys.path.insert(0, str(project_root))
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse, FileResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 from langchain_core.messages import HumanMessage, AIMessage
@@ -225,6 +225,13 @@ async def request_logging_middleware(request: Request, call_next):
 # 配置静态文件和模板
 app.mount("/static", StaticFiles(directory="web/static"), name="static")
 templates = Jinja2Templates(directory="web/templates")
+
+@app.get("/favicon.ico", include_in_schema=False)
+async def favicon():
+    favicon_path = Path("web/static/favicon.ico")
+    if favicon_path.is_file():
+        return FileResponse(favicon_path)
+    return JSONResponse(status_code=404, content={"message": "Favicon not found"})
 
 # 请求模型
 class ChatRequest(BaseModel):
